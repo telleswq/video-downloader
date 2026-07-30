@@ -56,9 +56,34 @@ class Configuracao(BaseSettings):
     audio_bitrate: str = "192k"
     tamanho_max_nome: int = Field(default=80, gt=0)
 
-    # pytubefix: cliente usado na extracao.
-    # Se o YouTube quebrar a extracao, testar "ANDROID" ou "MWEB".
-    cliente_youtube: str = "WEB"
+    # TRADE-OFF EXPLICITO: compatibilidade x resolucao.
+    #
+    # O YouTube vem entregando as resolucoes mais altas apenas em AV1.
+    # AV1 toca em navegadores atuais e no VLC, mas nao no QuickTime, em
+    # players de hardware antigos nem em boa parte das TVs - o arquivo
+    # baixa certo e nao abre, que e o pior resultado possivel para quem
+    # so queria um mp4.
+    #
+    # Com True, escolhemos a maior resolucao em H.264 (avc1), que toca
+    # em qualquer lugar - hoje isso costuma significar 720p. Com False,
+    # vale a maior resolucao disponivel, aceitando AV1. Reencodar AV1
+    # para H.264 nao e alternativa: custaria minutos de CPU por video e
+    # degradaria a imagem.
+    preferir_h264: bool = True
+
+    # pytubefix: clientes tentados na extracao, em ordem.
+    #
+    # Nao e preferencia estetica - e a unica defesa pratica contra a
+    # fragilidade da extracao. O YouTube passou a exigir PoToken no
+    # cliente WEB e as streams de alta resolucao falham no meio do
+    # download com SABRError, mesmo tendo sido listadas normalmente. A
+    # falha so aparece ao baixar, entao nao ha como escolher o cliente
+    # certo antecipadamente: e preciso tentar e cair para o proximo.
+    #
+    # ANDROID_VR vem primeiro por ser o que hoje entrega 1080p+ sem
+    # PoToken. Os demais ficam como rede de seguranca para quando o
+    # YouTube mudar de novo - e ele muda.
+    clientes_youtube: tuple[str, ...] = ("ANDROID_VR", "WEB", "TV", "MWEB")
 
     # Timeout do ffmpeg em segundos - evita processo travado eternamente
     timeout_ffmpeg: int = Field(default=600, gt=0)
@@ -102,12 +127,19 @@ class Configuracao(BaseSettings):
         """
         return valor.expanduser().resolve()
 
-    @field_validator("cliente_youtube")
+    @field_validator("clientes_youtube")
     @classmethod
-    def validar_cliente(cls, valor: str) -> str:
-        if valor not in CLIENTES_YOUTUBE:
+    def validar_clientes(cls, valor: tuple[str, ...]) -> tuple[str, ...]:
+        if not valor:
+            raise ValueError("Informe ao menos um cliente do YouTube.")
+
+        desconhecidos = [c for c in valor if c not in CLIENTES_YOUTUBE]
+        if desconhecidos:
             aceitos = ", ".join(CLIENTES_YOUTUBE)
-            raise ValueError(f"Cliente invalido. Aceitos: {aceitos}")
+            raise ValueError(
+                f"Cliente(s) invalido(s): {', '.join(desconhecidos)}. "
+                f"Aceitos: {aceitos}"
+            )
         return valor
 
     def preparar(self) -> None:

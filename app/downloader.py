@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pytubefix import YouTube
@@ -178,16 +179,40 @@ def _callback_progresso(job_id: str, faixa: FaixaProgresso) -> Callable:
     return ao_progredir
 
 
+def _altura(stream) -> int:
+    """Resolucao como numero, para ordenar. '1080p' -> 1080."""
+    try:
+        return int((stream.resolution or "0p").rstrip("p"))
+    except ValueError:
+        return 0
+
+
+def _e_h264(stream) -> bool:
+    """H.264 se identifica pelo prefixo 'avc1' no codec."""
+    codecs = getattr(stream, "codecs", None) or []
+    return any(str(c).startswith("avc1") for c in codecs)
+
+
 def _melhor_video(yt: YouTube):
-    """Maior resolucao disponivel em stream adaptive de video."""
-    return (
-        yt.streams.filter(
-            adaptive=True, only_video=True, file_extension="mp4"
-        )
-        .order_by("resolution")
-        .desc()
-        .first()
+    """Melhor stream de video, respeitando a preferencia de codec.
+
+    Ver `config.preferir_h264` para o trade-off: as resolucoes mais
+    altas costumam existir apenas em AV1, que nao toca em QuickTime nem
+    em players antigos. Se nao houver H.264, cai para a maior resolucao
+    disponivel - melhor um arquivo em AV1 que nenhum arquivo.
+    """
+    disponiveis = list(
+        yt.streams.filter(adaptive=True, only_video=True, file_extension="mp4")
     )
+    if not disponiveis:
+        return None
+
+    if config.preferir_h264:
+        compativeis = [s for s in disponiveis if _e_h264(s)]
+        if compativeis:
+            return max(compativeis, key=_altura)
+
+    return max(disponiveis, key=_altura)
 
 
 def _melhor_audio(yt: YouTube):
@@ -245,6 +270,153 @@ def _metadados_opcionais(yt: YouTube) -> dict[str, object]:
     return dados
 
 
+@dataclass
+class Midia:
+    """Resultado de uma extracao bem-sucedida."""
+
+    titulo_original: str
+    caminho_audio: Path
+    caminho_video: Path | None
+    subtype_audio: str
+    resolucao: str | None
+    metadados: dict[str, object]
+
+    @property
+    def temporarios(self) -> list[Path]:
+        return [p for p in (self.caminho_audio, self.caminho_video) if p]
+
+
+def _baixar_midia(
+    job_id: str,
+    url: str,
+    formato: FormatoSaida,
+    pasta_job: Path,
+    faixa: FaixaProgresso,
+    cliente: str,
+) -> Midia:
+    """Extrai e baixa as streams usando UM cliente especifico.
+
+    Levanta qualquer excecao que o pytubefix produzir - quem decide se
+    vale tentar outro cliente e `_obter_midia`.
+    """
+    yt = YouTube(
+        url,
+        client=cliente,
+        on_progress_callback=_callback_progresso(job_id, faixa),
+    )
+    titulo_original = yt.title
+    stream_audio = _melhor_audio(yt)
+    stream_video = _melhor_video(yt) if formato.inclui_video else None
+
+    if stream_audio is None:
+        raise ErroDownload(
+            "Nenhuma stream de áudio disponível.", ErroCodigo.SEM_STREAM
+        )
+    if formato.inclui_video and stream_video is None:
+        raise ErroDownload(
+            "Nenhuma stream de vídeo disponível.", ErroCodigo.SEM_STREAM
+        )
+
+    repositorio.atualizar(
+        job_id,
+        titulo=titulo_original,
+        resolucao=(
+            stream_video.resolution if stream_video is not None else None
+        ),
+        **_metadados_opcionais(yt),
+    )
+
+    # Faixas escolhidas para que a barra so avance: com video, o audio
+    # ocupa 0-30% e o video 30-90%.
+    faixa.definir(0.0, 30.0 if stream_video is not None else 90.0)
+    repositorio.atualizar(
+        job_id, etapa="Baixando audio", etapa_codigo=EtapaJob.BAIXANDO_AUDIO
+    )
+    # A extensao vem do subtype real: assumir ".m4a" fazia o nome mentir
+    # quando o YouTube entregava Opus em WebM.
+    caminho_audio = _baixar(
+        stream_audio, pasta_job, f"audio.{stream_audio.subtype}"
+    )
+
+    caminho_video = None
+    if stream_video is not None:
+        faixa.definir(30.0, 90.0)
+        repositorio.atualizar(
+            job_id,
+            etapa=f"Baixando video {stream_video.resolution}",
+            etapa_codigo=EtapaJob.BAIXANDO_VIDEO,
+        )
+        caminho_video = _baixar(
+            stream_video, pasta_job, f"video.{stream_video.subtype}"
+        )
+
+    return Midia(
+        titulo_original=titulo_original,
+        caminho_audio=caminho_audio,
+        caminho_video=caminho_video,
+        subtype_audio=stream_audio.subtype,
+        resolucao=(
+            stream_video.resolution if stream_video is not None else None
+        ),
+        metadados={},
+    )
+
+
+def _obter_midia(
+    job_id: str,
+    url: str,
+    formato: FormatoSaida,
+    pasta_job: Path,
+    faixa: FaixaProgresso,
+) -> Midia:
+    """Tenta cada cliente configurado ate um entregar a midia.
+
+    POR QUE O FALLBACK EXISTE: o YouTube passou a exigir PoToken no
+    cliente WEB. As streams de alta resolucao aparecem normalmente na
+    listagem e so falham no meio do download, com SABRError. Nao da para
+    escolher o cliente certo antes de tentar - a unica forma de saber e
+    baixando. Sem isso, "baixar em 1080p" simplesmente nao funcionava.
+
+    Uma falha deixa arquivos parciais para tras; a pasta e limpa antes
+    da proxima tentativa para que a stream truncada de um cliente nao
+    seja confundida com o download completo do seguinte.
+    """
+    ultima_excecao: Exception | None = None
+
+    for cliente in config.clientes_youtube:
+        try:
+            midia = _baixar_midia(
+                job_id, url, formato, pasta_job, faixa, cliente
+            )
+            logger.info("Job %s extraido com o cliente %s", job_id, cliente)
+            return midia
+        except Exception as exc:
+            ultima_excecao = exc
+            logger.warning(
+                "Job %s: cliente %s falhou (%s: %s)",
+                job_id,
+                cliente,
+                type(exc).__name__,
+                str(exc)[:120],
+            )
+            for restante in pasta_job.glob("*"):
+                restante.unlink(missing_ok=True)
+            faixa.definir(0.0, 90.0)
+
+    # Se a ultima falha ja era um erro de negocio diagnosticado (como
+    # "nenhuma stream de audio"), ela e mais informativa que a mensagem
+    # generica de extracao - embrulhar so esconderia a causa real.
+    if isinstance(ultima_excecao, ErroDownload):
+        raise ultima_excecao
+
+    raise ErroExtracao(
+        f"Não foi possível baixar este vídeo "
+        f"({type(ultima_excecao).__name__}). Ele pode estar indisponível, "
+        f"privado, com restrição regional, ou o YouTube pode ter mudado a "
+        f"forma de entregar as streams."
+    ) from ultima_excecao
+
+
 def limpar_expirados() -> int:
     """Remove jobs vencidos da memoria e seus arquivos do disco."""
     ids = repositorio.expirar(config.ttl_jobs_segundos, config.max_jobs)
@@ -283,78 +455,12 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                 etapa_codigo=EtapaJob.CONSULTANDO,
             )
 
-            # A selecao de streams tambem dispara rede e pode falhar
-            # pelos mesmos motivos da construcao do YouTube - por isso
-            # ela mora dentro do mesmo try.
-            try:
-                yt = YouTube(
-                    url,
-                    client=config.cliente_youtube,
-                    on_progress_callback=_callback_progresso(job_id, faixa),
-                )
-                titulo_original = yt.title
-                stream_audio = _melhor_audio(yt)
-                stream_video = (
-                    _melhor_video(yt) if formato.inclui_video else None
-                )
-            except Exception as exc:
-                raise ErroExtracao(
-                    f"Não foi possível acessar o vídeo "
-                    f"({type(exc).__name__}). Ele pode estar indisponível, "
-                    f"privado ou com restrição regional."
-                ) from exc
+            midia = _obter_midia(job_id, url, formato, pasta_job, faixa)
+            temporarios.extend(midia.temporarios)
 
-            if stream_audio is None:
-                raise ErroDownload(
-                    "Nenhuma stream de áudio disponível.",
-                    ErroCodigo.SEM_STREAM,
-                )
-            if formato.inclui_video and stream_video is None:
-                raise ErroDownload(
-                    "Nenhuma stream de vídeo disponível.",
-                    ErroCodigo.SEM_STREAM,
-                )
-
-            titulo = sanitizar_nome(titulo_original)
-            repositorio.atualizar(
-                job_id,
-                titulo=titulo_original,
-                resolucao=(
-                    stream_video.resolution
-                    if stream_video is not None
-                    else None
-                ),
-                **_metadados_opcionais(yt),
-            )
-
-            # --- download das streams -------------------------------
-            # Faixas escolhidas para que a barra so avance: com video,
-            # o audio ocupa 0-30% e o video 30-90%.
-            faixa.definir(0.0, 30.0 if stream_video is not None else 90.0)
-            repositorio.atualizar(
-                job_id,
-                etapa="Baixando audio",
-                etapa_codigo=EtapaJob.BAIXANDO_AUDIO,
-            )
-            # A extensao vem do subtype real: assumir ".m4a" fazia o nome
-            # mentir quando o YouTube entregava Opus em WebM.
-            caminho_audio = _baixar(
-                stream_audio, pasta_job, f"audio.{stream_audio.subtype}"
-            )
-            temporarios.append(caminho_audio)
-
-            caminho_video = None
-            if stream_video is not None:
-                faixa.definir(30.0, 90.0)
-                repositorio.atualizar(
-                    job_id,
-                    etapa=f"Baixando video {stream_video.resolution}",
-                    etapa_codigo=EtapaJob.BAIXANDO_VIDEO,
-                )
-                caminho_video = _baixar(
-                    stream_video, pasta_job, f"video.{stream_video.subtype}"
-                )
-                temporarios.append(caminho_video)
+            titulo = sanitizar_nome(midia.titulo_original)
+            caminho_audio = midia.caminho_audio
+            caminho_video = midia.caminho_video
 
             # --- pos-processamento ----------------------------------
             repositorio.atualizar(
@@ -373,7 +479,7 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                 # escolher sozinho e depender de comportamento default.
                 codec_audio = (
                     ["-c:a", "copy"]
-                    if stream_audio.subtype == "mp4"
+                    if midia.subtype_audio == "mp4"
                     else ["-c:a", "aac", "-b:a", config.audio_bitrate]
                 )
                 rodar_ffmpeg(

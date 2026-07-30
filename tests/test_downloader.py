@@ -14,6 +14,7 @@ from app.downloader import (
     ErroDownload,
     FaixaProgresso,
     _callback_progresso,
+    _melhor_video,
     limpar_expirados,
     processar,
     rodar_ffmpeg,
@@ -389,6 +390,221 @@ class TestProcessarCaminhoFeliz:
         processar(job.id, job.url, job.formato)
 
         assert audio.timeout_recebido == config.timeout_download
+
+
+class TestSelecaoDeVideo:
+    """Compatibilidade x resolucao - ver config.preferir_h264.
+
+    O YouTube so entrega as resolucoes mais altas em AV1, que nao toca
+    em QuickTime nem em players antigos. Um arquivo que baixa certo e
+    nao abre e o pior resultado possivel.
+    """
+
+    class Falsa:
+        def __init__(self, resolution, codecs):
+            self.resolution = resolution
+            self.codecs = codecs
+
+    class FalsasStreams:
+        def __init__(self, streams):
+            self._streams = streams
+
+        def filter(self, **kwargs):
+            return self._streams
+
+    def _yt(self, streams):
+        class Yt:
+            pass
+
+        yt = Yt()
+        yt.streams = self.FalsasStreams(streams)
+        return yt
+
+    def test_prefere_h264_mesmo_em_resolucao_menor(self, monkeypatch):
+        monkeypatch.setattr(config, "preferir_h264", True)
+        streams = [
+            self.Falsa("1080p", ["av01.0.08M.08"]),
+            self.Falsa("720p", ["avc1.4d401f"]),
+        ]
+
+        escolhido = _melhor_video(self._yt(streams))
+        assert escolhido.resolution == "720p"
+
+    def test_sem_preferencia_pega_a_maior_resolucao(self, monkeypatch):
+        monkeypatch.setattr(config, "preferir_h264", False)
+        streams = [
+            self.Falsa("1080p", ["av01.0.08M.08"]),
+            self.Falsa("720p", ["avc1.4d401f"]),
+        ]
+
+        escolhido = _melhor_video(self._yt(streams))
+        assert escolhido.resolution == "1080p"
+
+    def test_sem_h264_cai_para_o_disponivel(self, monkeypatch):
+        """Melhor um arquivo em AV1 que nenhum arquivo."""
+        monkeypatch.setattr(config, "preferir_h264", True)
+        streams = [
+            self.Falsa("1080p", ["av01.0.08M.08"]),
+            self.Falsa("480p", ["av01.0.04M.08"]),
+        ]
+
+        escolhido = _melhor_video(self._yt(streams))
+        assert escolhido.resolution == "1080p"
+
+    def test_escolhe_a_maior_entre_varios_h264(self, monkeypatch):
+        monkeypatch.setattr(config, "preferir_h264", True)
+        streams = [
+            self.Falsa("360p", ["avc1.4d401e"]),
+            self.Falsa("720p", ["avc1.4d401f"]),
+            self.Falsa("480p", ["avc1.4d401e"]),
+        ]
+
+        escolhido = _melhor_video(self._yt(streams))
+        assert escolhido.resolution == "720p"
+
+    def test_sem_streams_devolve_none(self):
+        assert _melhor_video(self._yt([])) is None
+
+
+class TestFallbackDeClientes:
+    """O YouTube derruba clientes sem aviso; o job nao pode morrer junto.
+
+    A falha caracteristica (SABRError por PoToken) so aparece no meio do
+    download: as streams sao listadas normalmente e quebram ao baixar.
+    Por isso o fallback envolve extracao E download, nao so a consulta.
+    """
+
+    def test_cai_para_o_proximo_cliente_quando_o_primeiro_falha(
+        self, downloads, monkeypatch, ffmpeg_espiao
+    ):
+        monkeypatch.setattr(
+            config, "clientes_youtube", ("QUEBRADO", "FUNCIONAL")
+        )
+        monkeypatch.setattr("app.downloader.shutil.which", lambda _: "/ffmpeg")
+        monkeypatch.setattr(
+            "app.downloader._melhor_audio", lambda yt: FalsaStream("mp4")
+        )
+        monkeypatch.setattr("app.downloader._melhor_video", lambda yt: None)
+
+        usados: list[str] = []
+
+        def youtube(url, client=None, on_progress_callback=None):
+            usados.append(client)
+            if client == "QUEBRADO":
+                raise RuntimeError("SABR Maximum reload attempts reached")
+            return FalsoYouTube(url)
+
+        monkeypatch.setattr("app.downloader.YouTube", youtube)
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+
+        processar(job.id, job.url, job.formato)
+
+        assert usados == ["QUEBRADO", "FUNCIONAL"]
+        assert repositorio.obter(job.id).status is StatusJob.CONCLUIDO
+
+    def test_falha_no_download_tambem_dispara_o_fallback(
+        self, downloads, monkeypatch, ffmpeg_espiao
+    ):
+        """O caso real: a stream lista bem e quebra ao baixar."""
+        monkeypatch.setattr(config, "clientes_youtube", ("A", "B"))
+        monkeypatch.setattr("app.downloader.shutil.which", lambda _: "/ffmpeg")
+        monkeypatch.setattr("app.downloader.YouTube", FalsoYouTube)
+        monkeypatch.setattr("app.downloader._melhor_video", lambda yt: None)
+
+        tentativas: list[str] = []
+
+        class StreamQueQuebraNoDownload(FalsaStream):
+            def download(self, output_path, filename, **kwargs):
+                tentativas.append("download")
+                if len(tentativas) == 1:
+                    # Deixa lixo parcial para tras, como um download
+                    # interrompido de verdade.
+                    parcial = Path(output_path) / filename
+                    parcial.parent.mkdir(parents=True, exist_ok=True)
+                    parcial.write_bytes(b"parcial")
+                    raise RuntimeError("SABRError")
+                return super().download(output_path, filename, **kwargs)
+
+        monkeypatch.setattr(
+            "app.downloader._melhor_audio",
+            lambda yt: StreamQueQuebraNoDownload("mp4"),
+        )
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+
+        processar(job.id, job.url, job.formato)
+
+        assert len(tentativas) == 2
+        assert repositorio.obter(job.id).status is StatusJob.CONCLUIDO
+
+    def test_parciais_sao_apagados_entre_tentativas(
+        self, downloads, monkeypatch, ffmpeg_espiao
+    ):
+        """Uma stream truncada nao pode ser confundida com download bom.
+
+        O pytubefix pula o download quando encontra o arquivo no destino,
+        entao um parcial remanescente faria a tentativa seguinte
+        "concluir" sobre bytes incompletos.
+        """
+        monkeypatch.setattr(config, "clientes_youtube", ("A", "B"))
+        monkeypatch.setattr("app.downloader.shutil.which", lambda _: "/ffmpeg")
+        monkeypatch.setattr("app.downloader._melhor_video", lambda yt: None)
+        monkeypatch.setattr(
+            "app.downloader._melhor_audio", lambda yt: FalsaStream("mp4")
+        )
+
+        vistos: list[list[str]] = []
+
+        def youtube(url, client=None, on_progress_callback=None):
+            pasta = downloads / job.id
+            vistos.append(
+                sorted(p.name for p in pasta.glob("*")) if pasta.is_dir() else []
+            )
+            if client == "A":
+                (pasta).mkdir(parents=True, exist_ok=True)
+                (pasta / "audio.mp4").write_bytes(b"truncado")
+                raise RuntimeError("SABRError")
+            return FalsoYouTube(url)
+
+        monkeypatch.setattr("app.downloader.YouTube", youtube)
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+
+        processar(job.id, job.url, job.formato)
+
+        # Na segunda tentativa a pasta ja estava limpa.
+        assert vistos[1] == []
+
+    def test_erro_de_negocio_sobrevive_ao_fallback(
+        self, downloads, monkeypatch, ffmpeg_espiao
+    ):
+        """"Sem stream de audio" e mais util que "falha de extracao"."""
+        monkeypatch.setattr(config, "clientes_youtube", ("A", "B"))
+        monkeypatch.setattr("app.downloader.shutil.which", lambda _: "/ffmpeg")
+        monkeypatch.setattr("app.downloader.YouTube", FalsoYouTube)
+        monkeypatch.setattr("app.downloader._melhor_audio", lambda yt: None)
+        monkeypatch.setattr("app.downloader._melhor_video", lambda yt: None)
+
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+        processar(job.id, job.url, job.formato)
+
+        assert repositorio.obter(job.id).erro_codigo is ErroCodigo.SEM_STREAM
+
+    def test_todos_os_clientes_falhando_vira_erro_de_extracao(
+        self, downloads, monkeypatch, ffmpeg_espiao
+    ):
+        monkeypatch.setattr(config, "clientes_youtube", ("A", "B", "C"))
+        monkeypatch.setattr("app.downloader.shutil.which", lambda _: "/ffmpeg")
+
+        def sempre_falha(*args, **kwargs):
+            raise RuntimeError("SABRError")
+
+        monkeypatch.setattr("app.downloader.YouTube", sempre_falha)
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP4)
+
+        processar(job.id, job.url, job.formato)
+
+        atualizado = repositorio.obter(job.id)
+        assert atualizado.erro_codigo is ErroCodigo.EXTRACAO_FALHOU
+        assert atualizado.pode_tentar_novamente is False
 
 
 class TestProcessarFalhas:

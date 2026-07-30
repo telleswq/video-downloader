@@ -57,20 +57,44 @@ http://127.0.0.1:8000/docs.
 Todo ajuste do backend passa por variaveis de ambiente com prefixo `VD_`
 (ou um `.env` na raiz) - ver `app/config.py`:
 
-| Variavel                      | Padrao | O que faz                          |
-| ----------------------------- | ------ | ---------------------------------- |
-| `VD_AUDIO_BITRATE`            | `192k` | Bitrate do audio convertido        |
-| `VD_CLIENTE_YOUTUBE`          | `WEB`  | Cliente do pytubefix               |
-| `VD_MAX_DOWNLOADS_SIMULTANEOS`| `3`    | Downloads em paralelo              |
-| `VD_MAX_JOBS_EM_ANDAMENTO`    | `20`   | Teto da fila (acima disso, 429)    |
-| `VD_TTL_JOBS_SEGUNDOS`        | `3600` | Validade do job e dos arquivos     |
-| `VD_TIMEOUT_FFMPEG`           | `600`  | Timeout do ffmpeg em segundos      |
+| Variavel                       | Padrao                         | O que faz                       |
+| ------------------------------ | ------------------------------ | ------------------------------- |
+| `VD_AUDIO_BITRATE`             | `192k`                         | Bitrate do audio convertido     |
+| `VD_PREFERIR_H264`             | `true`                         | Compatibilidade sobre resolucao |
+| `VD_CLIENTES_YOUTUBE`          | `["ANDROID_VR","WEB","TV","MWEB"]` | Clientes tentados, em ordem |
+| `VD_MAX_DOWNLOADS_SIMULTANEOS` | `3`                            | Downloads em paralelo           |
+| `VD_MAX_JOBS_EM_ANDAMENTO`     | `20`                           | Teto da fila (acima disso, 429) |
+| `VD_TTL_JOBS_SEGUNDOS`         | `3600`                         | Validade do job e dos arquivos  |
+| `VD_TIMEOUT_FFMPEG`            | `600`                          | Timeout do ffmpeg em segundos   |
 
 O frontend usa `NEXT_PUBLIC_API_URL` (ver `web/.env.local.example`).
 
-Se a extracao parar de funcionar, o YouTube provavelmente mudou algo:
-tente `VD_CLIENTE_YOUTUBE=ANDROID` ou `MWEB`. O utilitario
-`tools/diagnostico_clientes.py` testa quais clientes respondem.
+### Compatibilidade x resolucao
+
+O YouTube vem entregando as resolucoes mais altas **apenas em AV1**, um
+codec que os navegadores atuais e o VLC reproduzem, mas o QuickTime,
+players de hardware antigos e boa parte das TVs nao. Um arquivo que
+baixa certo e nao abre e o pior resultado possivel.
+
+Por isso `VD_PREFERIR_H264=true` e o padrao: escolhemos a maior
+resolucao em H.264, que toca em qualquer lugar - na pratica, 720p.
+Para aceitar AV1 e obter 1080p ou mais:
+
+    VD_PREFERIR_H264=false
+
+Reencodar AV1 para H.264 nao e alternativa: custaria minutos de CPU por
+video e degradaria a imagem.
+
+### Quando a extracao parar de funcionar
+
+O pytubefix quebra quando o YouTube muda - e ele muda. Por isso a
+extracao tenta varios clientes em ordem e cai para o proximo quando um
+falha. A falha tipica (`SABRError`, PoToken) so aparece no meio do
+download, com as streams ja listadas, entao nao ha como escolher o
+cliente certo antes de tentar.
+
+Se todos falharem, `tools/diagnostico_clientes.py` mostra quais
+respondem hoje; ajuste a ordem em `VD_CLIENTES_YOUTUBE`.
 
 ## API
 
