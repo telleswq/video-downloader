@@ -15,7 +15,17 @@ downloads/*
 !downloads/.gitkeep
 .env
 
+# Frontend (Next.js)
+node_modules/
+.next/
+out/
+next-env.d.ts
+.env.local
+*.tsbuildinfo
+
 # Editor / SO
 .vscode/
 .idea/
+.claude/
+.DS_Store
 Thumbs.db
