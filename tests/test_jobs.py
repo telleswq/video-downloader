@@ -188,7 +188,14 @@ class TestSerializacao:
 class TestPodeTentarNovamente:
     @pytest.mark.parametrize(
         "codigo",
-        [ErroCodigo.TIMEOUT, ErroCodigo.FFMPEG_FALHOU, ErroCodigo.INESPERADO],
+        [
+            ErroCodigo.TIMEOUT,
+            ErroCodigo.FFMPEG_FALHOU,
+            ErroCodigo.INESPERADO,
+            # O YouTube aplica deteccao de bot depois de varios
+            # downloads seguidos e volta a responder minutos depois.
+            ErroCodigo.EXTRACAO_FALHOU,
+        ],
     )
     def test_falhas_transitorias_permitem_retentar(self, codigo):
         job = Job(
@@ -201,11 +208,7 @@ class TestPodeTentarNovamente:
 
     @pytest.mark.parametrize(
         "codigo",
-        [
-            ErroCodigo.FFMPEG_AUSENTE,
-            ErroCodigo.EXTRACAO_FALHOU,
-            ErroCodigo.SEM_STREAM,
-        ],
+        [ErroCodigo.FFMPEG_AUSENTE, ErroCodigo.SEM_STREAM],
     )
     def test_falhas_permanentes_nao_permitem_retentar(self, codigo):
         job = Job(

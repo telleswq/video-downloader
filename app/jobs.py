@@ -67,11 +67,25 @@ class ErroCodigo(StrEnum):
     INESPERADO = "inesperado"
 
 
-# Falhas em que repetir o mesmo pedido pode dar outro resultado. Um
-# ffmpeg ausente ou um video privado nao mudam por insistencia - o
+# Falhas em que repetir o mesmo pedido pode dar outro resultado - o
 # frontend usa isso para decidir se mostra "tentar de novo".
+#
+# EXTRACAO_FALHOU entra na lista porque, na pratica, quase sempre e
+# transitoria: o YouTube aplica deteccao de bot depois de varios
+# downloads seguidos e volta a responder minutos depois, e o SABR falha
+# de forma intermitente. Video privado ou removido tambem cai aqui e
+# nunca vai funcionar, mas nao ha como distinguir os dois casos pela
+# excecao - e sugerir uma nova tentativa custa menos ao usuario do que
+# declarar impossivel algo que ia funcionar na segunda vez.
+#
+# FFMPEG_AUSENTE e SEM_STREAM ficam de fora: nao mudam por insistencia.
 ERROS_RETENTAVEIS = frozenset(
-    {ErroCodigo.TIMEOUT, ErroCodigo.FFMPEG_FALHOU, ErroCodigo.INESPERADO}
+    {
+        ErroCodigo.TIMEOUT,
+        ErroCodigo.FFMPEG_FALHOU,
+        ErroCodigo.INESPERADO,
+        ErroCodigo.EXTRACAO_FALHOU,
+    }
 )
 
 

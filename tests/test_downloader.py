@@ -604,7 +604,9 @@ class TestFallbackDeClientes:
 
         atualizado = repositorio.obter(job.id)
         assert atualizado.erro_codigo is ErroCodigo.EXTRACAO_FALHOU
-        assert atualizado.pode_tentar_novamente is False
+        # Deteccao de bot e SABR sao intermitentes: o YouTube volta a
+        # responder minutos depois. Vale oferecer nova tentativa.
+        assert atualizado.pode_tentar_novamente is True
 
 
 class TestProcessarFalhas:
