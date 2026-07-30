@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+/* Dark mode controlado por classe (`.dark` em <html>), não apenas por
+   prefers-color-scheme, para permitir o toggle manual persistido. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+
+  --color-canvas: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-border: #e4e4e0;
+  --color-border-strong: #d4d4cf;
+  --color-text: #1c1c1a;
+  --color-text-muted: #63635c;
+  --color-text-subtle: #8a8a82;
+
+  --color-accent: #0f6b5c;
+  --color-accent-strong: #0b5348;
+  --color-accent-soft: #e3f1ee;
+  --color-accent-contrast: #ffffff;
+
+  --color-danger: #b3261e;
+  --color-danger-soft: #fbeae8;
+  --color-warning: #8a5a00;
+  --color-warning-soft: #fdf1dc;
+  --color-success: #146c43;
+  --color-success-soft: #e6f4ea;
+
+  --shadow-card: 0 1px 2px rgba(28, 28, 26, 0.04), 0 1px 8px rgba(28, 28, 26, 0.04);
+}
+
+:root.dark {
+  color-scheme: dark;
+
+  --color-canvas: #111312;
+  --color-surface: #191b1a;
+  --color-surface-raised: #1f2220;
+  --color-border: #2c2f2d;
+  --color-border-strong: #3a3d3a;
+  --color-text: #ededea;
+  --color-text-muted: #a3a39c;
+  --color-text-subtle: #757570;
+
+  --color-accent: #3ecfae;
+  --color-accent-strong: #63ddc0;
+  --color-accent-soft: rgba(62, 207, 174, 0.14);
+  --color-accent-contrast: #082621;
+
+  --color-danger: #f2726a;
+  --color-danger-soft: rgba(242, 114, 106, 0.14);
+  --color-warning: #e3b04b;
+  --color-warning-soft: rgba(227, 176, 75, 0.14);
+  --color-success: #4ade80;
+  --color-success-soft: rgba(74, 222, 128, 0.14);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24), 0 1px 10px rgba(0, 0, 0, 0.28);
+}
+
+@theme inline {
+  --color-canvas: var(--color-canvas);
+  --color-surface: var(--color-surface);
+  --color-surface-raised: var(--color-surface-raised);
+  --color-border: var(--color-border);
+  --color-border-strong: var(--color-border-strong);
+  --color-text: var(--color-text);
+  --color-text-muted: var(--color-text-muted);
+  --color-text-subtle: var(--color-text-subtle);
+  --color-accent: var(--color-accent);
+  --color-accent-strong: var(--color-accent-strong);
+  --color-accent-soft: var(--color-accent-soft);
+  --color-accent-contrast: var(--color-accent-contrast);
+  --color-danger: var(--color-danger);
+  --color-danger-soft: var(--color-danger-soft);
+  --color-warning: var(--color-warning);
+  --color-warning-soft: var(--color-warning-soft);
+  --color-success: var(--color-success);
+  --color-success-soft: var(--color-success-soft);
+
+  --font-sans: var(--font-inter);
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-text);
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* Foco visível e consistente em todo elemento interativo, sobrepondo o
+   outline padrão do navegador apenas quando a navegação é por teclado. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
