@@ -13,26 +13,60 @@ CONCEITO CENTRAL - por que ffmpeg e obrigatorio:
 
     O merge usa "-c:v copy": copia o fluxo de video sem reencodar.
     E quase instantaneo e nao perde qualidade. Reencodar aqui seria
-    desperdicio de CPU e degradacao gratuita.
+    desperdicio de CPU e degradacao gratuita. O audio segue a mesma
+    regra quando ja vem em mp4/AAC ("-c:a copy"); so quando o YouTube
+    entrega Opus em WebM e que reencodar e inevitavel, porque o
+    container mp4 nao o carrega de forma amplamente compativel.
+
+ISOLAMENTO POR JOB:
+    Cada job trabalha em downloads/{job_id}/. Derivar nomes apenas do
+    titulo fazia dois jobs do mesmo video colidirem: o `finally` de um
+    apagava o temporario que o ffmpeg do outro ainda lia, o "-y"
+    sobrescrevia a saida alheia, e o skip_existing=True (default do
+    pytubefix) podia "concluir" um download sem baixar nada, reusando o
+    arquivo remanescente de outro job.
 """
 
+import logging
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from pytubefix import YouTube
 
 from app.config import config
-from app.jobs import FormatoSaida, StatusJob, repositorio
+from app.jobs import (
+    ErroCodigo,
+    EtapaJob,
+    FormatoSaida,
+    StatusJob,
+    repositorio,
+)
+
+logger = logging.getLogger(__name__)
 
 CARACTERES_INVALIDOS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 ESPACOS_REPETIDOS = re.compile(r"\s+")
 
+# Teto de downloads simultaneos. Sem ele, N requisicoes viram N
+# downloads competindo por banda, CPU e disco - e ocupam o mesmo
+# threadpool do Starlette (40 threads) que atende as demais rotas.
+_semaforo = threading.BoundedSemaphore(config.max_downloads_simultaneos)
+
 
 class ErroDownload(RuntimeError):
     """Falha esperada e legivel para o usuario final."""
+
+    codigo_padrao = ErroCodigo.INESPERADO
+
+    def __init__(
+        self, mensagem: str, codigo: ErroCodigo | None = None
+    ) -> None:
+        super().__init__(mensagem)
+        self.codigo = codigo or self.codigo_padrao
 
 
 class ErroExtracao(ErroDownload):
@@ -42,16 +76,23 @@ class ErroExtracao(ErroDownload):
     o proprio cliente do pytubefix quebrado por mudanca da plataforma.
     """
 
+    codigo_padrao = ErroCodigo.EXTRACAO_FALHOU
+
 
 def sanitizar_nome(nome: str) -> str:
     """Converte um titulo em nome de arquivo seguro.
 
     Remove caracteres invalidos em sistemas de arquivos, colapsa espacos
     e trunca. Retorna "video" se nada sobrar.
+
+    SEGURANCA: o "-" inicial e removido. O titulo vem do YouTube e vira
+    argumento de linha de comando do ffmpeg; um nome como "-y.mp4" seria
+    lido como flag, nao como caminho.
     """
     limpo = CARACTERES_INVALIDOS.sub("", nome)
     limpo = ESPACOS_REPETIDOS.sub(" ", limpo).strip(" .")
-    return limpo[: config.tamanho_max_nome].strip() or "video"
+    limpo = limpo[: config.tamanho_max_nome].strip()
+    return limpo.lstrip("-").strip() or "video"
 
 
 def rodar_ffmpeg(argumentos: list[str]) -> None:
@@ -59,6 +100,9 @@ def rodar_ffmpeg(argumentos: list[str]) -> None:
 
     O timeout existe porque um ffmpeg travado seguraria o worker para
     sempre - o job nunca sairia de "processando".
+
+    O stderr completo vai para o log, nao para a resposta HTTP: ele
+    contem caminhos absolutos do filesystem do servidor.
     """
     try:
         processo = subprocess.run(
@@ -70,29 +114,65 @@ def rodar_ffmpeg(argumentos: list[str]) -> None:
         )
     except subprocess.TimeoutExpired as exc:
         raise ErroDownload(
-            f"ffmpeg excedeu {config.timeout_ffmpeg}s e foi interrompido."
+            f"O processamento excedeu {config.timeout_ffmpeg}s e foi "
+            f"interrompido.",
+            ErroCodigo.TIMEOUT,
         ) from exc
     except FileNotFoundError as exc:
-        raise ErroDownload("ffmpeg nao encontrado no PATH.") from exc
+        raise ErroDownload(
+            "ffmpeg nao encontrado no PATH.", ErroCodigo.FFMPEG_AUSENTE
+        ) from exc
 
     if processo.returncode != 0:
-        detalhe = (processo.stderr or "").strip()[:300]
-        raise ErroDownload(f"ffmpeg falhou: {detalhe or 'erro desconhecido'}")
+        logger.error(
+            "ffmpeg falhou (codigo %s): %s",
+            processo.returncode,
+            (processo.stderr or "").strip(),
+        )
+        raise ErroDownload(
+            "Falha ao processar o arquivo de midia.",
+            ErroCodigo.FFMPEG_FALHOU,
+        )
 
 
-def _callback_progresso(job_id: str) -> Callable:
+class FaixaProgresso:
+    """Intervalo de progresso que a fase corrente ocupa.
+
+    O pytubefix aceita UM callback por objeto YouTube, e ele e chamado
+    para todas as streams. Sem mapear cada fase para uma faixa, o audio
+    ia de 0 a 90% e o video recomecava do zero - a barra andava para
+    tras na cara do usuario.
+    """
+
+    def __init__(self) -> None:
+        self.inicio = 0.0
+        self.fim = 90.0
+
+    def definir(self, inicio: float, fim: float) -> None:
+        self.inicio = inicio
+        self.fim = fim
+
+
+def _callback_progresso(job_id: str, faixa: FaixaProgresso) -> Callable:
     """Cria o callback que o pytubefix chama a cada chunk baixado.
 
     O progresso para em 90% - os 10% restantes representam o merge e a
     conversao, que nao tem progresso granular disponivel.
     """
+    ultimo = 0.0
 
     def ao_progredir(stream, chunk, bytes_restantes: int) -> None:
+        nonlocal ultimo
         total = stream.filesize or 1
-        baixado = total - bytes_restantes
-        repositorio.atualizar(
-            job_id, progresso=round(baixado / total * 90, 1)
-        )
+        fracao = (total - bytes_restantes) / total
+        valor = round(faixa.inicio + fracao * (faixa.fim - faixa.inicio), 1)
+
+        # Escrever a cada chunk disputaria o lock do repositorio dezenas
+        # de vezes por segundo para variacao invisivel na tela.
+        if valor - ultimo < 0.5:
+            return
+        ultimo = valor
+        repositorio.atualizar(job_id, progresso=valor)
 
     return ao_progredir
 
@@ -114,6 +194,32 @@ def _melhor_audio(yt: YouTube):
     return yt.streams.filter(only_audio=True).order_by("abr").desc().first()
 
 
+def _baixar(stream, destino: Path, nome: str) -> Path:
+    """Baixa uma stream com timeout.
+
+    Sem `timeout` o pytubefix usa urlopen sem limite: uma conexao que
+    trava segura a thread para sempre.
+    """
+    return Path(
+        stream.download(
+            output_path=str(destino),
+            filename=nome,
+            timeout=config.timeout_download,
+            max_retries=config.tentativas_download,
+        )
+    )
+
+
+def limpar_expirados() -> int:
+    """Remove jobs vencidos da memoria e seus arquivos do disco."""
+    ids = repositorio.expirar(config.ttl_jobs_segundos, config.max_jobs)
+    for job_id in ids:
+        shutil.rmtree(config.pasta_downloads / job_id, ignore_errors=True)
+    if ids:
+        logger.info("Removidos %d jobs expirados", len(ids))
+    return len(ids)
+
+
 def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
     """Executa o download completo. Roda em background.
 
@@ -121,123 +227,184 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
     o frontend exibir. Um worker que levanta excecao mata o job em
     silencio e o usuario fica olhando uma barra parada.
     """
+    pasta_job = config.pasta_downloads / job_id
     temporarios: list[Path] = []
+    faixa = FaixaProgresso()
+    concluiu = False
 
-    try:
-        if not shutil.which("ffmpeg"):
-            raise ErroDownload("ffmpeg nao encontrado no PATH.")
-
-        repositorio.atualizar(
-            job_id, status=StatusJob.BAIXANDO, etapa="Consultando video"
-        )
-
+    with _semaforo:
         try:
-            yt = YouTube(
-                url,
-                client=config.cliente_youtube,
-                on_progress_callback=_callback_progresso(job_id),
-            )
-            titulo_original = yt.title
-        except Exception as exc:
-            raise ErroExtracao(
-                f"Nao foi possivel acessar o video "
-                f"({type(exc).__name__}). Ele pode estar indisponivel, "
-                f"privado ou com restricao regional."
-            ) from exc
-        titulo = sanitizar_nome(titulo_original)
-        repositorio.atualizar(job_id, titulo=titulo_original)
-
-        stream_audio = _melhor_audio(yt)
-        if stream_audio is None:
-            raise ErroDownload("Nenhuma stream de audio disponivel.")
-
-        stream_video = _melhor_video(yt) if formato.inclui_video else None
-        if formato.inclui_video and stream_video is None:
-            raise ErroDownload("Nenhuma stream de video disponivel.")
-
-        if stream_video is not None:
-            repositorio.atualizar(job_id, resolucao=stream_video.resolution)
-
-        # --- download das streams -----------------------------------
-        repositorio.atualizar(job_id, etapa="Baixando audio")
-        caminho_audio = Path(
-            stream_audio.download(
-                output_path=str(config.pasta_downloads),
-                filename=f"{titulo}__audio.m4a",
-            )
-        )
-        temporarios.append(caminho_audio)
-
-        caminho_video = None
-        if stream_video is not None:
-            repositorio.atualizar(
-                job_id, etapa=f"Baixando video {stream_video.resolution}"
-            )
-            caminho_video = Path(
-                stream_video.download(
-                    output_path=str(config.pasta_downloads),
-                    filename=f"{titulo}__video.mp4",
+            if not shutil.which("ffmpeg"):
+                raise ErroDownload(
+                    "ffmpeg nao encontrado no PATH.",
+                    ErroCodigo.FFMPEG_AUSENTE,
                 )
-            )
-            temporarios.append(caminho_video)
 
-        # --- pos-processamento --------------------------------------
-        repositorio.atualizar(
-            job_id, status=StatusJob.PROCESSANDO, progresso=92.0
-        )
-        gerados: list[str] = []
-
-        if caminho_video is not None:
-            repositorio.atualizar(job_id, etapa="Unindo video e audio")
-            saida_mp4 = config.pasta_downloads / f"{titulo}.mp4"
-            rodar_ffmpeg(
-                [
-                    "-i", str(caminho_video),
-                    "-i", str(caminho_audio),
-                    "-c:v", "copy",
-                    "-c:a", "aac",
-                    "-b:a", config.audio_bitrate,
-                    "-movflags", "+faststart",
-                    "-y", str(saida_mp4),
-                ]
-            )
-            gerados.append(saida_mp4.name)
-
-        if formato.inclui_audio:
+            pasta_job.mkdir(parents=True, exist_ok=True)
             repositorio.atualizar(
-                job_id, etapa="Convertendo para MP3", progresso=96.0
+                job_id,
+                status=StatusJob.BAIXANDO,
+                etapa="Consultando video",
+                etapa_codigo=EtapaJob.CONSULTANDO,
             )
-            saida_mp3 = config.pasta_downloads / f"{titulo}.mp3"
-            rodar_ffmpeg(
-                [
-                    "-i", str(caminho_audio),
-                    "-vn",
-                    "-acodec", "libmp3lame",
-                    "-b:a", config.audio_bitrate,
-                    "-y", str(saida_mp3),
-                ]
+
+            # A selecao de streams tambem dispara rede e pode falhar
+            # pelos mesmos motivos da construcao do YouTube - por isso
+            # ela mora dentro do mesmo try.
+            try:
+                yt = YouTube(
+                    url,
+                    client=config.cliente_youtube,
+                    on_progress_callback=_callback_progresso(job_id, faixa),
+                )
+                titulo_original = yt.title
+                stream_audio = _melhor_audio(yt)
+                stream_video = (
+                    _melhor_video(yt) if formato.inclui_video else None
+                )
+            except Exception as exc:
+                raise ErroExtracao(
+                    f"Nao foi possivel acessar o video "
+                    f"({type(exc).__name__}). Ele pode estar indisponivel, "
+                    f"privado ou com restricao regional."
+                ) from exc
+
+            if stream_audio is None:
+                raise ErroDownload(
+                    "Nenhuma stream de audio disponivel.",
+                    ErroCodigo.SEM_STREAM,
+                )
+            if formato.inclui_video and stream_video is None:
+                raise ErroDownload(
+                    "Nenhuma stream de video disponivel.",
+                    ErroCodigo.SEM_STREAM,
+                )
+
+            titulo = sanitizar_nome(titulo_original)
+            repositorio.atualizar(job_id, titulo=titulo_original)
+            if stream_video is not None:
+                repositorio.atualizar(
+                    job_id, resolucao=stream_video.resolution
+                )
+
+            # --- download das streams -------------------------------
+            # Faixas escolhidas para que a barra so avance: com video,
+            # o audio ocupa 0-30% e o video 30-90%.
+            faixa.definir(0.0, 30.0 if stream_video is not None else 90.0)
+            repositorio.atualizar(
+                job_id,
+                etapa="Baixando audio",
+                etapa_codigo=EtapaJob.BAIXANDO_AUDIO,
             )
-            gerados.append(saida_mp3.name)
+            # A extensao vem do subtype real: assumir ".m4a" fazia o nome
+            # mentir quando o YouTube entregava Opus em WebM.
+            caminho_audio = _baixar(
+                stream_audio, pasta_job, f"audio.{stream_audio.subtype}"
+            )
+            temporarios.append(caminho_audio)
 
-        repositorio.atualizar(
-            job_id,
-            status=StatusJob.CONCLUIDO,
-            progresso=100.0,
-            etapa="Concluido",
-            arquivos=gerados,
-        )
+            caminho_video = None
+            if stream_video is not None:
+                faixa.definir(30.0, 90.0)
+                repositorio.atualizar(
+                    job_id,
+                    etapa=f"Baixando video {stream_video.resolution}",
+                    etapa_codigo=EtapaJob.BAIXANDO_VIDEO,
+                )
+                caminho_video = _baixar(
+                    stream_video, pasta_job, f"video.{stream_video.subtype}"
+                )
+                temporarios.append(caminho_video)
 
-    except ErroDownload as exc:
-        repositorio.atualizar(
-            job_id, status=StatusJob.ERRO, etapa="Falhou", erro=str(exc)
-        )
-    except Exception as exc:
-        repositorio.atualizar(
-            job_id,
-            status=StatusJob.ERRO,
-            etapa="Falhou",
-            erro=f"Erro inesperado: {type(exc).__name__}: {exc}",
-        )
-    finally:
-        for caminho in temporarios:
-            caminho.unlink(missing_ok=True)
+            # --- pos-processamento ----------------------------------
+            repositorio.atualizar(
+                job_id, status=StatusJob.PROCESSANDO, progresso=92.0
+            )
+            gerados: list[str] = []
+
+            if caminho_video is not None:
+                repositorio.atualizar(
+                    job_id,
+                    etapa="Unindo video e audio",
+                    etapa_codigo=EtapaJob.UNINDO,
+                )
+                saida_mp4 = pasta_job / f"{titulo}.mp4"
+                # -map explicito: com dois inputs, deixar o ffmpeg
+                # escolher sozinho e depender de comportamento default.
+                codec_audio = (
+                    ["-c:a", "copy"]
+                    if stream_audio.subtype == "mp4"
+                    else ["-c:a", "aac", "-b:a", config.audio_bitrate]
+                )
+                rodar_ffmpeg(
+                    [
+                        "-i", str(caminho_video),
+                        "-i", str(caminho_audio),
+                        "-map", "0:v:0",
+                        "-map", "1:a:0",
+                        "-c:v", "copy",
+                        *codec_audio,
+                        "-movflags", "+faststart",
+                        "-y", str(saida_mp4),
+                    ]
+                )
+                gerados.append(saida_mp4.name)
+
+            if formato.inclui_audio:
+                repositorio.atualizar(
+                    job_id,
+                    etapa="Convertendo para MP3",
+                    etapa_codigo=EtapaJob.CONVERTENDO,
+                    progresso=96.0,
+                )
+                saida_mp3 = pasta_job / f"{titulo}.mp3"
+                rodar_ffmpeg(
+                    [
+                        "-i", str(caminho_audio),
+                        "-vn",
+                        "-acodec", "libmp3lame",
+                        "-b:a", config.audio_bitrate,
+                        "-y", str(saida_mp3),
+                    ]
+                )
+                gerados.append(saida_mp3.name)
+
+            repositorio.atualizar(
+                job_id,
+                status=StatusJob.CONCLUIDO,
+                progresso=100.0,
+                etapa="Concluido",
+                etapa_codigo=EtapaJob.CONCLUIDO,
+                arquivos=gerados,
+            )
+            concluiu = True
+            logger.info("Job %s concluido: %s", job_id, gerados)
+
+        except ErroDownload as exc:
+            logger.warning("Job %s falhou [%s]: %s", job_id, exc.codigo, exc)
+            repositorio.atualizar(
+                job_id,
+                status=StatusJob.ERRO,
+                etapa="Falhou",
+                etapa_codigo=EtapaJob.FALHOU,
+                erro=str(exc),
+                erro_codigo=exc.codigo,
+            )
+        except Exception as exc:
+            logger.exception("Job %s levantou excecao inesperada", job_id)
+            repositorio.atualizar(
+                job_id,
+                status=StatusJob.ERRO,
+                etapa="Falhou",
+                etapa_codigo=EtapaJob.FALHOU,
+                erro=f"Erro inesperado: {type(exc).__name__}: {exc}",
+                erro_codigo=ErroCodigo.INESPERADO,
+            )
+        finally:
+            for caminho in temporarios:
+                caminho.unlink(missing_ok=True)
+            # Em caso de falha, a pasta inteira vai embora - inclusive
+            # saidas parciais que o `temporarios` nunca chegou a
+            # registrar, como um mp4 ja gravado antes de o mp3 falhar.
+            if not concluiu:
+                shutil.rmtree(pasta_job, ignore_errors=True)
