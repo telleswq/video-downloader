@@ -69,12 +69,12 @@ class PedidoDownload(BaseModel):
         partes = urlparse(limpo)
 
         if partes.scheme not in ("http", "https"):
-            raise ValueError("A URL deve comecar com http:// ou https://")
+            raise ValueError("A URL deve começar com http:// ou https://")
 
         # .hostname ignora credenciais e porta, entao
         # https://youtube.com@evil.com resolve para "evil.com" - e cai.
         if (partes.hostname or "").lower() not in HOSTS_ACEITOS:
-            raise ValueError("Apenas URLs do YouTube sao aceitas")
+            raise ValueError("Apenas URLs do YouTube são aceitas")
 
         return limpo
 

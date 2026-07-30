@@ -51,7 +51,6 @@ class Configuracao(BaseSettings):
 
     # Saida
     pasta_downloads: Path = RAIZ / "downloads"
-    pasta_web: Path = RAIZ / "web"
 
     # Processamento
     audio_bitrate: str = "192k"
@@ -92,7 +91,7 @@ class Configuracao(BaseSettings):
         "http://127.0.0.1:3000",
     )
 
-    @field_validator("pasta_downloads", "pasta_web")
+    @field_validator("pasta_downloads")
     @classmethod
     def resolver_caminho(cls, valor: Path) -> Path:
         """Converte para caminho absoluto.

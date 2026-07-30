@@ -1,7 +1,7 @@
 """Aplicacao FastAPI.
 
 Endpoints:
-    GET    /                              interface web
+    GET    /                              identificacao do servico
     GET    /api/saude                     healthcheck
     POST   /api/jobs                      cria um download
     GET    /api/jobs/{id}                 consulta progresso
@@ -13,10 +13,10 @@ import shutil
 from contextlib import asynccontextmanager
 from urllib.parse import quote
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import config
 from app.downloader import limpar_expirados, processar
@@ -63,15 +63,6 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-# CSS e JS da interface. Sem este mount, qualquer <link> ou <script src>
-# de web/ responderia 404 - a rota "/" serve apenas o HTML.
-# check_dir=False para que a aplicacao suba antes de web/ existir.
-app.mount(
-    "/estatico",
-    StaticFiles(directory=config.pasta_web, check_dir=False),
-    name="estatico",
-)
-
 
 def para_resposta(job: Job) -> RespostaStatus:
     """Mapeia o dominio para o contrato publico.
@@ -109,17 +100,45 @@ def para_resposta(job: Job) -> RespostaStatus:
     )
 
 
-@app.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def interface() -> str:
-    """Serve a interface."""
-    arquivo = config.pasta_web / "index.html"
-    if not arquivo.is_file():
-        return (
-            "<h1>Video Downloader</h1>"
-            "<p>Interface ainda nao construida. "
-            'Veja a API em <a href="/docs">/docs</a>.</p>'
-        )
-    return arquivo.read_text(encoding="utf-8")
+@app.exception_handler(RequestValidationError)
+async def tratar_erro_de_validacao(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Limpa as mensagens de validacao antes de devolve-las.
+
+    O Pydantic prefixa erros vindos de ValueError com "Value error, ".
+    Esse prefixo e detalhe de implementacao da biblioteca e chegava
+    literalmente na tela do usuario: "Value error, Apenas URLs do
+    YouTube sao aceitas". A alternativa seria cada cliente aprender a
+    remover o prefixo - regra de apresentacao replicada em todo
+    consumidor da API, que quebra silenciosamente se o Pydantic mudar
+    o texto. O formato da resposta permanece o do FastAPI.
+    """
+    erros = []
+    for erro in exc.errors():
+        limpo = dict(erro)
+        limpo["msg"] = str(erro.get("msg", "")).removeprefix("Value error, ")
+        # ctx pode conter a excecao original, que nao e serializavel.
+        limpo.pop("ctx", None)
+        erros.append(limpo)
+
+    return JSONResponse(status_code=422, content={"detail": erros})
+
+
+@app.get("/", include_in_schema=False)
+async def raiz() -> dict[str, str]:
+    """Identifica o servico.
+
+    Esta aplicacao e uma API, nao um servidor de paginas: a interface e
+    um app Next.js proprio, que roda em outra porta e consome estes
+    endpoints por HTTP. Servir HTML daqui significaria manter duas
+    interfaces vivas e duas formas de empacotar a mesma coisa.
+    """
+    return {
+        "servico": "Video Downloader API",
+        "versao": VERSAO,
+        "documentacao": "/docs",
+    }
 
 
 @app.get("/api/saude", response_model=RespostaSaude)
@@ -176,7 +195,7 @@ async def status_job(job_id: str) -> RespostaStatus:
     """Consulta o estado de um job."""
     job = repositorio.obter(job_id)
     if job is None:
-        raise HTTPException(404, "Job nao encontrado")
+        raise HTTPException(404, "Job não encontrado")
     return para_resposta(job)
 
 
@@ -193,7 +212,7 @@ async def cancelar_job(job_id: str) -> Response:
     parada cooperativo - passo natural quando houver fila externa.
     """
     if not repositorio.remover(job_id):
-        raise HTTPException(404, "Job nao encontrado")
+        raise HTTPException(404, "Job não encontrado")
 
     shutil.rmtree(config.pasta_downloads / job_id, ignore_errors=True)
     return Response(status_code=204)
@@ -215,12 +234,12 @@ async def baixar_arquivo(job_id: str, nome: str) -> FileResponse:
     """
     job = repositorio.obter(job_id)
     if job is None or nome not in {a.nome for a in job.arquivos}:
-        raise HTTPException(404, "Arquivo nao encontrado")
+        raise HTTPException(404, "Arquivo não encontrado")
 
     base = (config.pasta_downloads / job_id).resolve()
     caminho = (base / nome).resolve()
 
     if base not in caminho.parents or not caminho.is_file():
-        raise HTTPException(404, "Arquivo nao encontrado")
+        raise HTTPException(404, "Arquivo não encontrado")
 
     return FileResponse(caminho, filename=caminho.name)

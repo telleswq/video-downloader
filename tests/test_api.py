@@ -81,6 +81,27 @@ class TestSaude:
         assert dados["jobs_em_memoria"] == 2
 
 
+class TestMensagensDeValidacao:
+    def test_mensagem_nao_vaza_prefixo_do_pydantic(self):
+        """"Value error, " e detalhe da biblioteca, nao texto de produto.
+
+        Sem a limpeza, a tela do usuario exibia literalmente
+        "Value error, Apenas URLs do YouTube sao aceitas".
+        """
+        r = cliente.post("/api/jobs", json={"url": "https://vimeo.com/123"})
+
+        assert r.status_code == 422
+        mensagem = r.json()["detail"][0]["msg"]
+        assert mensagem == "Apenas URLs do YouTube são aceitas"
+
+    def test_resposta_de_validacao_permanece_serializavel(self):
+        """O ctx do Pydantic carrega a excecao original, que nao e JSON."""
+        r = cliente.post("/api/jobs", json={"url": "nao-e-url"})
+
+        assert r.status_code == 422
+        assert "ctx" not in r.json()["detail"][0]
+
+
 class TestCors:
     def test_origem_do_frontend_e_liberada(self):
         r = cliente.get(
@@ -343,5 +364,5 @@ class TestEntregaDeArquivo:
             asyncio.run(baixar_arquivo(job.id, "../../escape.txt"))
 
         assert capturado.value.status_code == 404
-        assert capturado.value.detail == "Arquivo nao encontrado"
+        assert capturado.value.detail == "Arquivo não encontrado"
         assert alvo.is_file()  # o alvo existia: quem recusou foi o guard

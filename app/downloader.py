@@ -121,7 +121,7 @@ def rodar_ffmpeg(argumentos: list[str]) -> None:
         ) from exc
     except FileNotFoundError as exc:
         raise ErroDownload(
-            "ffmpeg nao encontrado no PATH.", ErroCodigo.FFMPEG_AUSENTE
+            "ffmpeg não encontrado no PATH.", ErroCodigo.FFMPEG_AUSENTE
         ) from exc
 
     if processo.returncode != 0:
@@ -131,7 +131,7 @@ def rodar_ffmpeg(argumentos: list[str]) -> None:
             (processo.stderr or "").strip(),
         )
         raise ErroDownload(
-            "Falha ao processar o arquivo de midia.",
+            "Falha ao processar o arquivo de mídia.",
             ErroCodigo.FFMPEG_FALHOU,
         )
 
@@ -271,7 +271,7 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
         try:
             if not shutil.which("ffmpeg"):
                 raise ErroDownload(
-                    "ffmpeg nao encontrado no PATH.",
+                    "ffmpeg não encontrado no PATH.",
                     ErroCodigo.FFMPEG_AUSENTE,
                 )
 
@@ -299,19 +299,19 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                 )
             except Exception as exc:
                 raise ErroExtracao(
-                    f"Nao foi possivel acessar o video "
-                    f"({type(exc).__name__}). Ele pode estar indisponivel, "
-                    f"privado ou com restricao regional."
+                    f"Não foi possível acessar o vídeo "
+                    f"({type(exc).__name__}). Ele pode estar indisponível, "
+                    f"privado ou com restrição regional."
                 ) from exc
 
             if stream_audio is None:
                 raise ErroDownload(
-                    "Nenhuma stream de audio disponivel.",
+                    "Nenhuma stream de áudio disponível.",
                     ErroCodigo.SEM_STREAM,
                 )
             if formato.inclui_video and stream_video is None:
                 raise ErroDownload(
-                    "Nenhuma stream de video disponivel.",
+                    "Nenhuma stream de vídeo disponível.",
                     ErroCodigo.SEM_STREAM,
                 )
 
