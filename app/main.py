@@ -1,23 +1,35 @@
 """Aplicacao FastAPI.
 
 Endpoints:
-    GET  /                              interface web
-    GET  /api/saude                     healthcheck
-    POST /api/jobs                      cria um download
-    GET  /api/jobs/{id}                 consulta progresso
-    GET  /api/jobs/{id}/arquivos/{nome} baixa o resultado
+    GET    /                              interface web
+    GET    /api/saude                     healthcheck
+    POST   /api/jobs                      cria um download
+    GET    /api/jobs/{id}                 consulta progresso
+    DELETE /api/jobs/{id}                 cancela e descarta o job
+    GET    /api/jobs/{id}/arquivos/{nome} baixa o resultado
 """
 
+import shutil
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import config
 from app.downloader import limpar_expirados, processar
 from app.jobs import Job, repositorio
-from app.schemas import PedidoDownload, RespostaCriacao, RespostaStatus
+from app.schemas import (
+    ArquivoAPI,
+    PedidoDownload,
+    RespostaCriacao,
+    RespostaSaude,
+    RespostaStatus,
+)
+
+VERSAO = "0.2.0"
 
 
 @asynccontextmanager
@@ -34,9 +46,21 @@ async def ciclo_de_vida(app: FastAPI):
 
 app = FastAPI(
     title="Video Downloader",
-    version="0.1.0",
+    version=VERSAO,
     description="Projeto de estudo - pytubefix + ffmpeg + FastAPI",
     lifespan=ciclo_de_vida,
+)
+
+# O frontend Next.js roda em outra porta, entao toda chamada e
+# cross-origin. A lista e explicita e allow_credentials fica desligado:
+# a API nao usa cookie de sessao, e "*" permitiria que qualquer site
+# aberto no navegador do usuario disparasse downloads nesta maquina.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(config.cors_origins),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Content-Type"],
 )
 
 # CSS e JS da interface. Sem este mount, qualquer <link> ou <script src>
@@ -65,11 +89,23 @@ def para_resposta(job: Job) -> RespostaStatus:
         etapa_codigo=job.etapa_codigo,
         formato=job.formato,
         titulo=job.titulo,
+        autor=job.autor,
+        duracao_segundos=job.duracao_segundos,
+        thumbnail=job.thumbnail,
         resolucao=job.resolucao,
-        arquivos=job.arquivos,
+        arquivos=[
+            ArquivoAPI(
+                nome=arquivo.nome,
+                formato=arquivo.formato,
+                tamanho_bytes=arquivo.tamanho_bytes,
+                url=f"/api/jobs/{job.id}/arquivos/{quote(arquivo.nome)}",
+            )
+            for arquivo in job.arquivos
+        ],
         erro=job.erro,
         erro_codigo=job.erro_codigo,
         pode_tentar_novamente=job.pode_tentar_novamente,
+        criado_em=job.criado_em,
     )
 
 
@@ -86,15 +122,26 @@ async def interface() -> str:
     return arquivo.read_text(encoding="utf-8")
 
 
-@app.get("/api/saude")
-async def saude() -> dict[str, object]:
-    """Healthcheck com contagem de jobs na memoria.
+@app.get("/api/saude", response_model=RespostaSaude)
+async def saude() -> RespostaSaude:
+    """Healthcheck.
+
+    Reporta a presenca do ffmpeg porque sem ele nenhum download conclui:
+    e melhor o frontend avisar na abertura do que deixar cada job falhar
+    individualmente depois de baixar as streams.
 
     async de proposito: rotas declaradas com `def` rodam no threadpool
     do Starlette - o mesmo que executa os downloads. Sob carga, o
     polling ficaria na fila atras deles e a API pareceria morta.
     """
-    return {"status": "ok", "jobs_em_memoria": repositorio.total()}
+    tem_ffmpeg = shutil.which("ffmpeg") is not None
+    return RespostaSaude(
+        status="ok" if tem_ffmpeg else "degradado",
+        versao=VERSAO,
+        ffmpeg=tem_ffmpeg,
+        jobs_ativos=repositorio.em_andamento(),
+        jobs_em_memoria=repositorio.total(),
+    )
 
 
 @app.post("/api/jobs", response_model=RespostaCriacao, status_code=202)
@@ -105,11 +152,23 @@ def criar_job(
 
     202 Accepted, nao 201: o recurso foi aceito para processamento, mas
     ainda nao existe como resultado. O cliente consulta o progresso.
+
+    429 quando a fila esta cheia. Aceitar o pedido criaria um job que
+    ficaria minutos parado em "pendente" sem explicacao visivel - a
+    recusa honesta e melhor experiencia que a promessa vaga.
     """
     limpar_expirados()
+
+    if repositorio.em_andamento() >= config.max_jobs_em_andamento:
+        raise HTTPException(
+            429, "Fila cheia. Tente novamente em alguns instantes."
+        )
+
     job = repositorio.criar(pedido.url, pedido.formato)
     tarefas.add_task(processar, job.id, pedido.url, pedido.formato)
-    return RespostaCriacao(id=job.id)
+    return RespostaCriacao(
+        id=job.id, status=job.status, criado_em=job.criado_em
+    )
 
 
 @app.get("/api/jobs/{job_id}", response_model=RespostaStatus)
@@ -119,6 +178,25 @@ async def status_job(job_id: str) -> RespostaStatus:
     if job is None:
         raise HTTPException(404, "Job nao encontrado")
     return para_resposta(job)
+
+
+@app.delete("/api/jobs/{job_id}", status_code=204)
+async def cancelar_job(job_id: str) -> Response:
+    """Descarta um job e seus arquivos.
+
+    LIMITACAO HONESTA: isto nao interrompe um download em andamento. O
+    worker roda em BackgroundTasks, que nao expoe cancelamento, e uma
+    thread em Python nao pode ser morta de fora com seguranca. O job
+    some da API na hora e a pasta e removida no fim; a thread termina
+    sozinha e sua escrita cai no vazio, porque `atualizar` ignora job
+    inexistente. Interromper de verdade exige um worker com sinal de
+    parada cooperativo - passo natural quando houver fila externa.
+    """
+    if not repositorio.remover(job_id):
+        raise HTTPException(404, "Job nao encontrado")
+
+    shutil.rmtree(config.pasta_downloads / job_id, ignore_errors=True)
+    return Response(status_code=204)
 
 
 @app.get("/api/jobs/{job_id}/arquivos/{nome}")
@@ -136,7 +214,7 @@ async def baixar_arquivo(job_id: str, nome: str) -> FileResponse:
     sob a pasta do job.
     """
     job = repositorio.obter(job_id)
-    if job is None or nome not in job.arquivos:
+    if job is None or nome not in {a.nome for a in job.arquivos}:
         raise HTTPException(404, "Arquivo nao encontrado")
 
     base = (config.pasta_downloads / job_id).resolve()

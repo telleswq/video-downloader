@@ -80,6 +80,18 @@ class Configuracao(BaseSettings):
     ttl_jobs_segundos: int = Field(default=3600, gt=0)
     max_jobs: int = Field(default=500, gt=0)
 
+    # Teto da fila. Passando disso a API responde 429 em vez de aceitar
+    # trabalho que nao tem como executar em tempo util.
+    max_jobs_em_andamento: int = Field(default=20, gt=0)
+
+    # Origens liberadas para o frontend Next.js, que roda em outra porta
+    # e portanto e cross-origin. Lista explicita, nunca "*": com "*" o
+    # navegador de qualquer site poderia disparar downloads nesta API.
+    cors_origins: tuple[str, ...] = (
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    )
+
     @field_validator("pasta_downloads", "pasta_web")
     @classmethod
     def resolver_caminho(cls, valor: Path) -> Path:

@@ -39,6 +39,7 @@ from pytubefix import YouTube
 
 from app.config import config
 from app.jobs import (
+    ArquivoGerado,
     ErroCodigo,
     EtapaJob,
     FormatoSaida,
@@ -210,6 +211,40 @@ def _baixar(stream, destino: Path, nome: str) -> Path:
     )
 
 
+def _registrar(caminho: Path, formato: FormatoSaida) -> ArquivoGerado:
+    """Descreve um arquivo pronto, lendo o tamanho uma unica vez."""
+    return ArquivoGerado(
+        nome=caminho.name,
+        formato=formato,
+        tamanho_bytes=caminho.stat().st_size,
+    )
+
+
+def _metadados_opcionais(yt: YouTube) -> dict[str, object]:
+    """Extrai os metadados de exibicao do video.
+
+    Cada acesso e isolado porque nenhum deles e essencial: o pytubefix
+    quebra por mudanca do YouTube com frequencia, e perder a thumbnail
+    nao pode derrubar um download que de resto funcionaria. Metadado
+    ausente vira None e o frontend nao renderiza aquele pedaco.
+
+    O titulo NAO entra aqui de proposito - ele nomeia o arquivo final,
+    entao sua ausencia e falha de extracao de verdade.
+    """
+    dados: dict[str, object] = {}
+    for campo, ler in (
+        ("autor", lambda: yt.author),
+        ("duracao_segundos", lambda: yt.length),
+        ("thumbnail", lambda: yt.thumbnail_url),
+    ):
+        try:
+            dados[campo] = ler()
+        except Exception:
+            logger.warning("Metadado '%s' indisponivel", campo)
+            dados[campo] = None
+    return dados
+
+
 def limpar_expirados() -> int:
     """Remove jobs vencidos da memoria e seus arquivos do disco."""
     ids = repositorio.expirar(config.ttl_jobs_segundos, config.max_jobs)
@@ -281,11 +316,16 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                 )
 
             titulo = sanitizar_nome(titulo_original)
-            repositorio.atualizar(job_id, titulo=titulo_original)
-            if stream_video is not None:
-                repositorio.atualizar(
-                    job_id, resolucao=stream_video.resolution
-                )
+            repositorio.atualizar(
+                job_id,
+                titulo=titulo_original,
+                resolucao=(
+                    stream_video.resolution
+                    if stream_video is not None
+                    else None
+                ),
+                **_metadados_opcionais(yt),
+            )
 
             # --- download das streams -------------------------------
             # Faixas escolhidas para que a barra so avance: com video,
@@ -320,7 +360,7 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
             repositorio.atualizar(
                 job_id, status=StatusJob.PROCESSANDO, progresso=92.0
             )
-            gerados: list[str] = []
+            gerados: list[ArquivoGerado] = []
 
             if caminho_video is not None:
                 repositorio.atualizar(
@@ -348,7 +388,7 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                         "-y", str(saida_mp4),
                     ]
                 )
-                gerados.append(saida_mp4.name)
+                gerados.append(_registrar(saida_mp4, FormatoSaida.MP4))
 
             if formato.inclui_audio:
                 repositorio.atualizar(
@@ -367,7 +407,7 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
                         "-y", str(saida_mp3),
                     ]
                 )
-                gerados.append(saida_mp3.name)
+                gerados.append(_registrar(saida_mp3, FormatoSaida.MP3))
 
             repositorio.atualizar(
                 job_id,

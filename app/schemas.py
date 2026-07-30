@@ -83,6 +83,21 @@ class RespostaCriacao(BaseModel):
     """Saida de POST /api/jobs."""
 
     id: str
+    status: StatusAPI
+    criado_em: str
+
+
+class ArquivoAPI(BaseModel):
+    """Um arquivo pronto, com a URL que o cliente deve chamar.
+
+    A URL e montada pelo servidor, nao pelo cliente: e o servidor que
+    sabe onde o arquivo mora. O cliente so concatena com a base da API.
+    """
+
+    nome: str
+    formato: Literal["mp4", "mp3"]
+    tamanho_bytes: int
+    url: str
 
 
 class RespostaStatus(BaseModel):
@@ -95,8 +110,22 @@ class RespostaStatus(BaseModel):
     etapa_codigo: EtapaAPI
     formato: FormatoSaida
     titulo: str | None = None
+    autor: str | None = None
+    duracao_segundos: int | None = None
+    thumbnail: str | None = None
     resolucao: str | None = None
-    arquivos: list[str] = []
+    arquivos: list[ArquivoAPI] = []
     erro: str | None = None
     erro_codigo: ErroAPI | None = None
     pode_tentar_novamente: bool = False
+    criado_em: str
+
+
+class RespostaSaude(BaseModel):
+    """Saida de GET /api/saude."""
+
+    status: Literal["ok", "degradado"]
+    versao: str
+    ffmpeg: bool
+    jobs_ativos: int
+    jobs_em_memoria: int

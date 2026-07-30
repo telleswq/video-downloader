@@ -71,6 +71,9 @@ class FalsaStream:
 class FalsoYouTube:
     def __init__(self, url, client=None, on_progress_callback=None) -> None:
         self.title = "Meu Video"
+        self.author = "Canal de Teste"
+        self.length = 212
+        self.thumbnail_url = "https://i.ytimg.com/vi/x/hq.jpg"
 
 
 @pytest.fixture
@@ -88,11 +91,20 @@ def youtube_falso(monkeypatch):
 
 @pytest.fixture
 def ffmpeg_espiao(monkeypatch) -> list[list[str]]:
-    """Captura as chamadas ao ffmpeg sem executa-lo."""
+    """Captura as chamadas ao ffmpeg sem executa-lo.
+
+    Grava um arquivo no caminho de saida porque o ffmpeg real gravaria:
+    o downloader le o tamanho do resultado para montar ArquivoGerado. Um
+    espiao que so registra argumentos deixaria o teste passar por um
+    caminho que nao existe em producao.
+    """
     chamadas: list[list[str]] = []
-    monkeypatch.setattr(
-        "app.downloader.rodar_ffmpeg", lambda args: chamadas.append(args)
-    )
+
+    def espiao(argumentos: list[str]) -> None:
+        chamadas.append(argumentos)
+        Path(argumentos[-1]).write_bytes(b"midia processada")
+
+    monkeypatch.setattr("app.downloader.rodar_ffmpeg", espiao)
     return chamadas
 
 
@@ -216,7 +228,7 @@ class TestProcessarCaminhoFeliz:
         assert atualizado.status is StatusJob.CONCLUIDO
         assert atualizado.etapa_codigo is EtapaJob.CONCLUIDO
         assert atualizado.progresso == 100.0
-        assert atualizado.arquivos == ["Meu Video.mp4"]
+        assert [a.nome for a in atualizado.arquivos] == ["Meu Video.mp4"]
         assert atualizado.resolucao == "1080p"
 
         # A tese do projeto: copiar os fluxos, nunca reencodar.
@@ -260,10 +272,16 @@ class TestProcessarCaminhoFeliz:
 
         processar(job.id, job.url, job.formato)
 
-        assert repositorio.obter(job.id).arquivos == [
+        arquivos = repositorio.obter(job.id).arquivos
+        assert [a.nome for a in arquivos] == [
             "Meu Video.mp4",
             "Meu Video.mp3",
         ]
+        assert [a.formato for a in arquivos] == [
+            FormatoSaida.MP4,
+            FormatoSaida.MP3,
+        ]
+        assert all(a.tamanho_bytes > 0 for a in arquivos)
         assert len(ffmpeg_espiao) == 2
 
     def test_temporarios_sao_apagados_e_saida_permanece(
@@ -302,6 +320,63 @@ class TestProcessarCaminhoFeliz:
         assert entradas_a.isdisjoint(
             {c for c in entradas_b if str(downloads) in c}
         )
+
+    def test_metadados_de_exibicao_sao_capturados(
+        self, downloads, youtube_falso, ffmpeg_espiao
+    ):
+        youtube_falso(FalsaStream("mp4"), FalsaStream("mp4", "1080p"))
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP4)
+
+        processar(job.id, job.url, job.formato)
+
+        atualizado = repositorio.obter(job.id)
+        assert atualizado.titulo == "Meu Video"
+        assert atualizado.autor == "Canal de Teste"
+        assert atualizado.duracao_segundos == 212
+        assert atualizado.thumbnail.startswith("https://")
+        assert atualizado.resolucao == "1080p"
+
+    def test_metadado_quebrado_nao_derruba_o_download(
+        self, downloads, youtube_falso, ffmpeg_espiao, monkeypatch
+    ):
+        """O pytubefix quebra por mudanca do YouTube com frequencia.
+
+        Perder a thumbnail nao pode inutilizar um download que de resto
+        funcionaria - o campo vira None e o frontend nao o renderiza.
+        """
+
+        class SemThumbnail:
+            def __init__(self, url, client=None, on_progress_callback=None):
+                self.title = "Meu Video"
+                self.author = "Canal de Teste"
+                self.length = 212
+
+            @property
+            def thumbnail_url(self):
+                raise KeyError("thumbnail")
+
+        youtube_falso(FalsaStream("mp4"), None)
+        monkeypatch.setattr("app.downloader.YouTube", SemThumbnail)
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+
+        processar(job.id, job.url, job.formato)
+
+        atualizado = repositorio.obter(job.id)
+        assert atualizado.status is StatusJob.CONCLUIDO
+        assert atualizado.thumbnail is None
+        assert atualizado.autor == "Canal de Teste"
+
+    def test_tamanho_do_arquivo_vem_do_disco(
+        self, downloads, youtube_falso, ffmpeg_espiao
+    ):
+        youtube_falso(FalsaStream("mp4"), None)
+        job = repositorio.criar("https://youtu.be/x", FormatoSaida.MP3)
+
+        processar(job.id, job.url, job.formato)
+
+        arquivo = repositorio.obter(job.id).arquivos[0]
+        caminho = downloads / job.id / arquivo.nome
+        assert arquivo.tamanho_bytes == caminho.stat().st_size
 
     def test_download_recebe_timeout(
         self, downloads, youtube_falso, ffmpeg_espiao

@@ -91,6 +91,20 @@ class FormatoSaida(StrEnum):
         return self in (FormatoSaida.MP3, FormatoSaida.AMBOS)
 
 
+@dataclass(frozen=True)
+class ArquivoGerado:
+    """Um arquivo pronto para entrega.
+
+    Imutavel: uma vez que o ffmpeg terminou, nome e tamanho nao mudam
+    mais. Guardar o tamanho aqui evita um stat() no disco a cada
+    polling - o frontend precisa do numero para exibir "12,4 MB".
+    """
+
+    nome: str
+    formato: FormatoSaida
+    tamanho_bytes: int
+
+
 @dataclass
 class Job:
     """Estado completo de um download."""
@@ -103,13 +117,25 @@ class Job:
     etapa: str = "Na fila"
     etapa_codigo: EtapaJob = EtapaJob.NA_FILA
     titulo: str | None = None
+    autor: str | None = None
+    duracao_segundos: int | None = None
+    thumbnail: str | None = None
     resolucao: str | None = None
-    arquivos: list[str] = field(default_factory=list)
+    arquivos: list[ArquivoGerado] = field(default_factory=list)
     erro: str | None = None
     erro_codigo: ErroCodigo | None = None
     criado_em: str = field(
         default_factory=lambda: datetime.now(UTC).isoformat()
     )
+
+    @property
+    def em_andamento(self) -> bool:
+        """Se o job ainda ocupa (ou vai ocupar) um worker."""
+        return self.status in (
+            StatusJob.PENDENTE,
+            StatusJob.BAIXANDO,
+            StatusJob.PROCESSANDO,
+        )
 
     @property
     def pode_tentar_novamente(self) -> bool:
@@ -224,6 +250,16 @@ class RepositorioJobs:
     def total(self) -> int:
         with self._lock:
             return len(self._jobs)
+
+    def em_andamento(self) -> int:
+        """Quantos jobs ainda nao terminaram.
+
+        Usado para recusar trabalho novo (429) quando a fila ja passou
+        do teto - aceitar o pedido criaria um job que ficaria minutos em
+        "pendente" sem que o usuario entendesse o porque.
+        """
+        with self._lock:
+            return sum(1 for job in self._jobs.values() if job.em_andamento)
 
 
 repositorio = RepositorioJobs()

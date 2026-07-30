@@ -13,7 +13,14 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.config import config
-from app.jobs import ErroCodigo, EtapaJob, FormatoSaida, StatusJob, repositorio
+from app.jobs import (
+    ArquivoGerado,
+    ErroCodigo,
+    EtapaJob,
+    FormatoSaida,
+    StatusJob,
+    repositorio,
+)
 from app.main import app, baixar_arquivo
 
 cliente = TestClient(app)
@@ -51,6 +58,43 @@ class TestSaude:
         r = cliente.get("/api/saude")
         assert r.status_code == 200
         assert r.json()["status"] == "ok"
+
+    def test_reporta_ausencia_de_ffmpeg_como_degradado(self, monkeypatch):
+        """Sem ffmpeg nenhum job conclui - o cliente precisa saber antes.
+
+        Deixar cada download falhar individualmente esconde a causa
+        real atras de uma mensagem por job.
+        """
+        monkeypatch.setattr("app.main.shutil.which", lambda _: None)
+
+        dados = cliente.get("/api/saude").json()
+        assert dados["status"] == "degradado"
+        assert dados["ffmpeg"] is False
+
+    def test_conta_apenas_jobs_em_andamento_como_ativos(self):
+        repositorio.criar("https://youtu.be/a", FormatoSaida.MP4)
+        concluido = repositorio.criar("https://youtu.be/b", FormatoSaida.MP4)
+        repositorio.atualizar(concluido.id, status=StatusJob.CONCLUIDO)
+
+        dados = cliente.get("/api/saude").json()
+        assert dados["jobs_ativos"] == 1
+        assert dados["jobs_em_memoria"] == 2
+
+
+class TestCors:
+    def test_origem_do_frontend_e_liberada(self):
+        r = cliente.get(
+            "/api/saude", headers={"Origin": "http://localhost:3000"}
+        )
+        assert (
+            r.headers["access-control-allow-origin"] == "http://localhost:3000"
+        )
+
+    def test_origem_desconhecida_nao_recebe_liberacao(self):
+        """Sem este limite, qualquer site aberto no navegador do usuario
+        poderia disparar downloads nesta maquina."""
+        r = cliente.get("/api/saude", headers={"Origin": "https://evil.com"})
+        assert "access-control-allow-origin" not in r.headers
 
 
 class TestCriacaoDeJob:
@@ -136,12 +180,62 @@ class TestConsultaDeStatus:
         assert dados["pode_tentar_novamente"] is False
         assert dados["formato"] == "mp3"
 
-    def test_resposta_nao_vaza_campos_internos(self):
+    def test_resposta_nao_vaza_a_url_de_origem(self):
+        """A URL pedida fica no dominio, nao no contrato publico.
+
+        criado_em, por outro lado, e exposto de proposito: o frontend
+        ordena o historico da sessao por ele.
+        """
         job = repositorio.criar("https://youtu.be/segredo", FormatoSaida.MP4)
         dados = cliente.get(f"/api/jobs/{job.id}").json()
 
         assert "url" not in dados
-        assert "criado_em" not in dados
+        assert dados["criado_em"] == job.criado_em
+
+
+class TestFilaCheia:
+    def test_recusa_com_429_quando_a_fila_enche(self, monkeypatch):
+        """Melhor recusar do que aceitar um job que ficara parado.
+
+        Sem o teto, o pedido virava um job "pendente" que so comecaria
+        minutos depois, sem nada na interface explicando a espera.
+        """
+        monkeypatch.setattr(config, "max_jobs_em_andamento", 2)
+        for _ in range(2):
+            repositorio.criar("https://youtu.be/x", FormatoSaida.MP4)
+
+        r = cliente.post("/api/jobs", json={"url": "https://youtu.be/novo"})
+        assert r.status_code == 429
+        assert "fila" in r.json()["detail"].lower()
+
+    def test_job_terminado_libera_vaga(self, monkeypatch):
+        monkeypatch.setattr(config, "max_jobs_em_andamento", 1)
+        antigo = repositorio.criar("https://youtu.be/x", FormatoSaida.MP4)
+        repositorio.atualizar(antigo.id, status=StatusJob.CONCLUIDO)
+
+        r = cliente.post("/api/jobs", json={"url": "https://youtu.be/novo"})
+        assert r.status_code == 202
+
+
+class TestCancelamento:
+    def test_cancelar_remove_job_e_arquivos(self, downloads):
+        job = repositorio.criar("https://youtu.be/abc", FormatoSaida.MP4)
+        pasta = downloads / job.id
+        pasta.mkdir(parents=True)
+        (pasta / "saida.mp4").write_text("conteudo", encoding="utf-8")
+
+        assert cliente.delete(f"/api/jobs/{job.id}").status_code == 204
+        assert repositorio.obter(job.id) is None
+        assert not pasta.exists()
+
+    def test_cancelar_job_inexistente_retorna_404(self):
+        assert cliente.delete("/api/jobs/naoexiste").status_code == 404
+
+    def test_cancelar_duas_vezes_e_idempotente_no_efeito(self):
+        job = repositorio.criar("https://youtu.be/abc", FormatoSaida.MP4)
+
+        assert cliente.delete(f"/api/jobs/{job.id}").status_code == 204
+        assert cliente.delete(f"/api/jobs/{job.id}").status_code == 404
 
 
 class TestEntregaDeArquivo:
@@ -151,7 +245,13 @@ class TestEntregaDeArquivo:
         pasta.mkdir(parents=True)
         (pasta / nome).write_text("conteudo", encoding="utf-8")
         repositorio.atualizar(
-            job.id, status=StatusJob.CONCLUIDO, arquivos=[nome]
+            job.id,
+            status=StatusJob.CONCLUIDO,
+            arquivos=[
+                ArquivoGerado(
+                    nome=nome, formato=FormatoSaida.MP4, tamanho_bytes=8
+                )
+            ],
         )
         return job
 
@@ -165,6 +265,35 @@ class TestEntregaDeArquivo:
     def test_job_inexistente_retorna_404(self):
         r = cliente.get("/api/jobs/naoexiste/arquivos/saida.mp4")
         assert r.status_code == 404
+
+    def test_url_do_arquivo_vem_pronta_e_funciona(self, downloads):
+        """O cliente nao monta caminho: ele segue a URL que o servidor deu.
+
+        Quem sabe onde o arquivo mora e o servidor. Se o frontend
+        concatenasse ele proprio, mudar o layout de rotas viraria
+        breaking change silencioso.
+        """
+        job = self._job_com_arquivo(downloads)
+        dados = cliente.get(f"/api/jobs/{job.id}").json()
+
+        arquivo = dados["arquivos"][0]
+        assert arquivo["nome"] == "saida.mp4"
+        assert arquivo["formato"] == "mp4"
+        assert arquivo["tamanho_bytes"] == 8
+        assert cliente.get(arquivo["url"]).status_code == 200
+
+    def test_url_escapa_nome_com_caracteres_especiais(self, downloads):
+        """Titulos do YouTube trazem espaco, acento, '#' e '?'.
+
+        Sem quote(), o '#' cortaria a URL e o '?' viraria query string -
+        o link chegaria quebrado no navegador.
+        """
+        job = self._job_com_arquivo(downloads, "Ação #1 ou 2.mp4")
+        dados = cliente.get(f"/api/jobs/{job.id}").json()
+
+        url = dados["arquivos"][0]["url"]
+        assert "#" not in url and " " not in url
+        assert cliente.get(url).status_code == 200
 
     def test_arquivo_nao_listado_no_job_e_recusado(self, downloads):
         """Mesmo existindo em disco, o que o job nao produziu nao sai."""
@@ -199,7 +328,16 @@ class TestEntregaDeArquivo:
 
         job = repositorio.criar("https://youtu.be/abc", FormatoSaida.MP4)
         (downloads / job.id).mkdir(parents=True)
-        repositorio.atualizar(job.id, arquivos=["../../escape.txt"])
+        repositorio.atualizar(
+            job.id,
+            arquivos=[
+                ArquivoGerado(
+                    nome="../../escape.txt",
+                    formato=FormatoSaida.MP4,
+                    tamanho_bytes=7,
+                )
+            ],
+        )
 
         with pytest.raises(HTTPException) as capturado:
             asyncio.run(baixar_arquivo(job.id, "../../escape.txt"))
