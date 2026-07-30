@@ -35,6 +35,14 @@ class ErroDownload(RuntimeError):
     """Falha esperada e legivel para o usuario final."""
 
 
+class ErroExtracao(ErroDownload):
+    """Falha ao consultar o video no YouTube.
+
+    Causas tipicas: video removido, privado, com restricao regional, ou
+    o proprio cliente do pytubefix quebrado por mudanca da plataforma.
+    """
+
+
 def sanitizar_nome(nome: str) -> str:
     """Converte um titulo em nome de arquivo seguro.
 
@@ -123,13 +131,21 @@ def processar(job_id: str, url: str, formato: FormatoSaida) -> None:
             job_id, status=StatusJob.BAIXANDO, etapa="Consultando video"
         )
 
-        yt = YouTube(
-            url,
-            client=config.cliente_youtube,
-            on_progress_callback=_callback_progresso(job_id),
-        )
-        titulo = sanitizar_nome(yt.title)
-        repositorio.atualizar(job_id, titulo=yt.title)
+        try:
+            yt = YouTube(
+                url,
+                client=config.cliente_youtube,
+                on_progress_callback=_callback_progresso(job_id),
+            )
+            titulo_original = yt.title
+        except Exception as exc:
+            raise ErroExtracao(
+                f"Nao foi possivel acessar o video "
+                f"({type(exc).__name__}). Ele pode estar indisponivel, "
+                f"privado ou com restricao regional."
+            ) from exc
+        titulo = sanitizar_nome(titulo_original)
+        repositorio.atualizar(job_id, titulo=titulo_original)
 
         stream_audio = _melhor_audio(yt)
         if stream_audio is None:
