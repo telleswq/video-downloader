@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Ban, User, X } from "lucide-react";
+import { AlertTriangle, Ban, RotateCw, User, X } from "lucide-react";
 import Image from "next/image";
 import { FileList } from "@/components/file-list";
 import { ProgressBar } from "@/components/progress-bar";
@@ -15,6 +15,8 @@ interface JobCardProps {
   formatoSolicitado: Formato;
   criadoEm: string;
   onRemove: (id: string) => void;
+  /** Recria o job com a mesma URL e formato. Ausente desabilita o botão. */
+  onRetry?: (id: string) => void;
 }
 
 const ROTULO_FORMATO: Record<Formato, string> = {
@@ -24,7 +26,14 @@ const ROTULO_FORMATO: Record<Formato, string> = {
 };
 
 /** Card de um job de download: acompanha seu próprio polling e ciclo de vida. */
-export function JobCard({ id, urlSolicitada, formatoSolicitado, criadoEm, onRemove }: JobCardProps) {
+export function JobCard({
+  id,
+  urlSolicitada,
+  formatoSolicitado,
+  criadoEm,
+  onRemove,
+  onRetry,
+}: JobCardProps) {
   const { job, fase, erro, cancelando, cancelar } = useDownloadJob(id);
 
   const emAndamento = fase === "ativo" || fase === "carregando";
@@ -86,10 +95,29 @@ export function JobCard({ id, urlSolicitada, formatoSolicitado, criadoEm, onRemo
         )}
 
         {fase === "erro" && (
-          <p role="alert" className="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-sm text-danger">
-            <AlertTriangle className="h-4 w-4 shrink-0 translate-y-0.5" aria-hidden="true" />
-            <span>{erro ?? "Ocorreu um erro ao processar este download."}</span>
-          </p>
+          <div className="flex flex-col gap-2">
+            <p role="alert" className="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-sm text-danger">
+              <AlertTriangle className="h-4 w-4 shrink-0 translate-y-0.5" aria-hidden="true" />
+              <span>{erro ?? "Ocorreu um erro ao processar este download."}</span>
+            </p>
+
+            {/*
+              Só oferecemos nova tentativa quando o backend diz que ela
+              tem chance: o YouTube aplica detecção de bot temporária e
+              volta a responder minutos depois. Para ffmpeg ausente ou
+              vídeo sem streams, o botão só geraria frustração.
+            */}
+            {job?.pode_tentar_novamente && onRetry && (
+              <button
+                type="button"
+                onClick={() => onRetry(id)}
+                className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text-muted transition-colors hover:border-accent hover:text-accent"
+              >
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Tentar novamente
+              </button>
+            )}
+          </div>
         )}
 
         {fase === "concluido" && job && (

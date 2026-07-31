@@ -36,6 +36,32 @@ export default function Home() {
     setJobs((atual) => atual.filter((job) => job.id !== id));
   }, []);
 
+  /**
+   * Recria o job com a mesma URL e formato. O antigo sai da lista: manter
+   * os dois lado a lado só confundiria, já que a falha anterior não diz
+   * mais nada de útil depois da nova tentativa.
+   */
+  const handleRetry = useCallback(
+    async (id: string) => {
+      const anterior = jobs.find((job) => job.id === id);
+      if (!anterior) return;
+
+      const novoId = await criar(anterior.url, anterior.formato);
+      if (!novoId) return;
+
+      setJobs((atual) => [
+        {
+          id: novoId,
+          url: anterior.url,
+          formato: anterior.formato,
+          criadoEm: new Date().toISOString(),
+        },
+        ...atual.filter((job) => job.id !== id),
+      ]);
+    },
+    [criar, jobs],
+  );
+
   return (
     <div className="flex min-h-full flex-1 flex-col bg-canvas">
       <SiteHeader />
@@ -72,6 +98,7 @@ export default function Home() {
                     formatoSolicitado={job.formato}
                     criadoEm={job.criadoEm}
                     onRemove={handleRemove}
+                    onRetry={handleRetry}
                   />
                 </li>
               ))}

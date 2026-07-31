@@ -30,11 +30,35 @@ export interface ArquivoJob {
   url: string;
 }
 
+/**
+ * Códigos estáveis de etapa e erro. O backend os expõe justamente para
+ * que a interface decida o que renderizar sem casar substring das
+ * mensagens em português — renomear um texto não pode quebrar a UI.
+ */
+export type EtapaCodigo =
+  | "na_fila"
+  | "consultando"
+  | "baixando_audio"
+  | "baixando_video"
+  | "unindo"
+  | "convertendo"
+  | "concluido"
+  | "falhou";
+
+export type ErroCodigo =
+  | "ffmpeg_ausente"
+  | "extracao_falhou"
+  | "sem_stream"
+  | "ffmpeg_falhou"
+  | "timeout"
+  | "inesperado";
+
 export interface JobDetalhado {
   id: string;
   status: JobStatus;
   progresso: number;
   etapa: string;
+  etapa_codigo: EtapaCodigo;
   titulo: string | null;
   autor: string | null;
   resolucao: string | null;
@@ -42,6 +66,9 @@ export interface JobDetalhado {
   thumbnail: string | null;
   arquivos: ArquivoJob[];
   erro: string | null;
+  erro_codigo: ErroCodigo | null;
+  /** Se insistir tem chance de mudar o resultado (bot detection, timeout). */
+  pode_tentar_novamente: boolean;
   criado_em: string;
 }
 
