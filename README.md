@@ -6,7 +6,7 @@ interface web e acompanhamento de progresso. **Projeto de estudo.**
 ## Por que isso não é trivial
 
 Baixar um vídeo do YouTube "na máxima qualidade" parece um problema
-resolvido. Não é — e este projeto existe para enfrentar as três razões
+resolvido. Não é, e este projeto existe para enfrentar as três razões
 disso:
 
 **O arquivo único não passa de 720p.** Acima disso o YouTube entrega
@@ -26,7 +26,7 @@ com `SABRError` mesmo tendo sido listadas normalmente. Não dá para
 escolher o cliente certo antes de tentar: a única saída é tentar vários
 em ordem e cair para o próximo.
 
-O resto — API, fila, interface — é a estrutura mínima para que isso seja
+O resto API, fila, interface é a estrutura mínima para que isso seja
 utilizável sem virar um script solto.
 
 ## Começando
@@ -55,9 +55,9 @@ http://127.0.0.1:8000/docs.
 
 ![Interface do Video Downloader: formulário com o formato "Ambos" selecionado e um card de download concluído](docs/interface.jpg)
 
-*Um job concluído com o formato "Ambos": thumbnail, autor, resolução e
+_Um job concluído com o formato "Ambos": thumbnail, autor, resolução e
 duração vêm dos metadados do vídeo, e os dois arquivos ficam prontos
-para baixar — MP4 de 275.4 MB e MP3 de 14.5 MB.*
+para baixar, MP4 de 275.4 MB e MP3 de 14.5 MB._
 
 > **São dois processos, e o backend precisa ser único.** Os jobs vivem
 > em memória: subir com `--workers` faria o polling procurar jobs em
@@ -140,21 +140,21 @@ Todo ajuste do backend passa por variáveis de ambiente com prefixo `VD_`
 (ou um arquivo `.env` na raiz). A configuração é validada na
 inicialização, não em runtime — ver `app/config.py`.
 
-| Variável                       | Padrão                              | O que faz                                        |
-| ------------------------------ | ----------------------------------- | ------------------------------------------------ |
-| `VD_PASTA_DOWNLOADS`           | `<raiz>/downloads`                  | Onde cada job grava seus arquivos                |
-| `VD_AUDIO_BITRATE`             | `192k`                              | Bitrate do áudio reencodado (MP3 e AAC)          |
-| `VD_TAMANHO_MAX_NOME`          | `80`                                | Limite de caracteres do nome derivado do título   |
-| `VD_PREFERIR_H264`             | `true`                              | Compatibilidade acima de resolução               |
-| `VD_CLIENTES_YOUTUBE`          | `["ANDROID_VR","WEB","TV","MWEB"]`  | Clientes tentados na extração, em ordem          |
-| `VD_TIMEOUT_FFMPEG`            | `600`                               | Timeout do ffmpeg, em segundos                   |
-| `VD_TIMEOUT_DOWNLOAD`          | `60`                                | Timeout de cada requisição HTTP do download      |
-| `VD_TENTATIVAS_DOWNLOAD`       | `2`                                 | Retentativas do pytubefix por stream             |
-| `VD_MAX_DOWNLOADS_SIMULTANEOS` | `3`                                 | Downloads em paralelo                            |
-| `VD_MAX_JOBS_EM_ANDAMENTO`     | `20`                                | Teto da fila; acima disso a API responde `429`   |
-| `VD_TTL_JOBS_SEGUNDOS`         | `3600`                              | Validade do job e dos seus arquivos              |
-| `VD_MAX_JOBS`                  | `500`                               | Teto de jobs em memória, mesmo dentro do TTL     |
-| `VD_CORS_ORIGINS`              | `["http://localhost:3000","http://127.0.0.1:3000"]` | Origens liberadas para o frontend |
+| Variável                       | Padrão                                              | O que faz                                       |
+| ------------------------------ | --------------------------------------------------- | ----------------------------------------------- |
+| `VD_PASTA_DOWNLOADS`           | `<raiz>/downloads`                                  | Onde cada job grava seus arquivos               |
+| `VD_AUDIO_BITRATE`             | `192k`                                              | Bitrate do áudio reencodado (MP3 e AAC)         |
+| `VD_TAMANHO_MAX_NOME`          | `80`                                                | Limite de caracteres do nome derivado do título |
+| `VD_PREFERIR_H264`             | `true`                                              | Compatibilidade acima de resolução              |
+| `VD_CLIENTES_YOUTUBE`          | `["ANDROID_VR","WEB","TV","MWEB"]`                  | Clientes tentados na extração, em ordem         |
+| `VD_TIMEOUT_FFMPEG`            | `600`                                               | Timeout do ffmpeg, em segundos                  |
+| `VD_TIMEOUT_DOWNLOAD`          | `60`                                                | Timeout de cada requisição HTTP do download     |
+| `VD_TENTATIVAS_DOWNLOAD`       | `2`                                                 | Retentativas do pytubefix por stream            |
+| `VD_MAX_DOWNLOADS_SIMULTANEOS` | `3`                                                 | Downloads em paralelo                           |
+| `VD_MAX_JOBS_EM_ANDAMENTO`     | `20`                                                | Teto da fila; acima disso a API responde `429`  |
+| `VD_TTL_JOBS_SEGUNDOS`         | `3600`                                              | Validade do job e dos seus arquivos             |
+| `VD_MAX_JOBS`                  | `500`                                               | Teto de jobs em memória, mesmo dentro do TTL    |
+| `VD_CORS_ORIGINS`              | `["http://localhost:3000","http://127.0.0.1:3000"]` | Origens liberadas para o frontend               |
 
 Os timeouts não são zelo decorativo: sem eles, uma conexão travada
 seguraria uma thread para sempre, e o threadpool que atende os downloads
@@ -164,9 +164,9 @@ usuário poderia disparar downloads nesta máquina.
 
 O frontend usa duas variáveis (ver `web/.env.local.example`):
 
-| Variável               | Padrão                  | O que faz                                      |
-| ---------------------- | ----------------------- | ---------------------------------------------- |
-| `NEXT_PUBLIC_API_URL`  | `http://127.0.0.1:8000` | Base da API, sem barra final                   |
+| Variável               | Padrão                  | O que faz                                            |
+| ---------------------- | ----------------------- | ---------------------------------------------------- |
+| `NEXT_PUBLIC_API_URL`  | `http://127.0.0.1:8000` | Base da API, sem barra final                         |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:3000` | URL do próprio site, usada só em metadata/Open Graph |
 
 ## API
@@ -198,10 +198,10 @@ uma mensagem não pode quebrar o frontend.
 
 | Campo          | Valores                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------ |
-| `formato`      | `mp4`, `mp3`, `ambos`                                                                                          |
-| `status`       | `pendente`, `baixando`, `processando`, `concluido`, `erro`                                                     |
-| `etapa_codigo` | `na_fila`, `consultando`, `baixando_audio`, `baixando_video`, `unindo`, `convertendo`, `concluido`, `falhou`   |
-| `erro_codigo`  | `ffmpeg_ausente`, `extracao_falhou`, `sem_stream`, `ffmpeg_falhou`, `timeout`, `inesperado`                    |
+| `formato`      | `mp4`, `mp3`, `ambos`                                                                                        |
+| `status`       | `pendente`, `baixando`, `processando`, `concluido`, `erro`                                                   |
+| `etapa_codigo` | `na_fila`, `consultando`, `baixando_audio`, `baixando_video`, `unindo`, `convertendo`, `concluido`, `falhou` |
+| `erro_codigo`  | `ffmpeg_ausente`, `extracao_falhou`, `sem_stream`, `ffmpeg_falhou`, `timeout`, `inesperado`                  |
 
 O worker avança `pendente` → `baixando` → `processando` →
 `concluido`/`erro`.
@@ -301,47 +301,6 @@ Aferido nesta base de código, não estimado:
   bytes; átomos na ordem `ftyp`/`moov`/`free`/`mdat`, confirmando o
   `+faststart`; temporários limpos; entrega em `200` com
   `content-type: video/mp4`.
-
-## Deploy
-
-**Nada aqui está pronto para produção.** O que segue é a análise do que
-seria necessário, não um guia de implantação.
-
-### Frontend: Vercel serve bem
-
-`web/` é um app Next.js 16 padrão, sem servidor próprio nem estado
-local. Encaixa direto: aponte o projeto para o diretório `web/` e defina
-`NEXT_PUBLIC_API_URL` e `NEXT_PUBLIC_SITE_URL`. A URL pública do
-frontend precisa entrar em `VD_CORS_ORIGINS` no backend.
-
-### Backend: a Vercel não serve
-
-Análise feita contra a documentação oficial da Vercel, atualizada em
-01/07/2026. São cinco impedimentos:
-
-| # | Impedimento                                                                                        | Contornável?              |
-| - | -------------------------------------------------------------------------------------------------- | ------------------------- |
-| 1 | Limite de 4,5 MB no corpo da resposta — impossível entregar o arquivo de vídeo                        | Não                       |
-| 2 | Repositório de jobs em memória não sobrevive a invocações serverless isoladas                         | Não                       |
-| 3 | `BackgroundTasks` morre quando a resposta é enviada                                                   | Não                       |
-| 4 | Filesystem efêmero e por instância: o arquivo gravado por uma invocação não existe para a seguinte    | Não                       |
-| 5 | ffmpeg não está no runtime                                                                            | Sim, empacotando o binário |
-
-Os itens 1 a 4 não têm contorno sem trocar a arquitetura — exigiriam
-armazenamento de objetos com URL assinada, repositório externo de jobs e
-um worker fora do ciclo da requisição. O item 5, sozinho, seria apenas
-inconveniente.
-
-### Caminho recomendado
-
-Frontend na Vercel e backend em uma plataforma com processo persistente
-e volume (Fly.io, Render, Railway), empacotado em Docker com ffmpeg na
-imagem. Isso preserva a arquitetura atual sem reescrita: processo único,
-jobs em memória, arquivos em disco local.
-
-Antes de expor a qualquer rede além da local, ainda faltariam
-autenticação, rate limiting por origem e uma política de retenção mais
-agressiva que o TTL de uma hora.
 
 ## Limitações conhecidas
 
