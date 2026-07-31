@@ -1,0 +1,42 @@
+# Tudo que nao pertence a imagem da API.
+#
+# Alem de reduzir o tamanho, isto evita vazar segredo por descuido: um
+# .env local copiado para a imagem viaja junto com ela.
+
+# Frontend - vai para a Vercel, nao para esta imagem
+web/
+
+# Ambiente e artefatos locais
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Saida de runtime - a pasta e criada pela aplicacao na subida
+downloads/
+
+# Segredos
+.env
+.env.*
+
+# Versionamento e ferramentas
+.git/
+.gitignore
+.github/
+.claude/
+
+# Nao entram no runtime da API
+tests/
+tools/
+docs/
+README.md
+pyproject.toml
+requirements-dev.txt
+
+# Sistema
+.DS_Store
+Thumbs.db

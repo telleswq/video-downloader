@@ -301,6 +301,11 @@ Aferido nesta base de código, não estimado:
   bytes; átomos na ordem `ftyp`/`moov`/`free`/`mdat`, confirmando o
   `+faststart`; temporários limpos; entrega em `200` com
   `content-type: video/mp4`.
+- Mesmo fluxo dentro do container, com o `Dockerfile` deste repositório
+  (formato MP3): concluído em 8 s, servido em `200` como `audio/mpeg`,
+  15.232.457 bytes, validado como MP3 estéreo de 634,6 s. O processo
+  roda como usuário sem privilégio (uid 10001) e o `/api/saude` reporta
+  `ffmpeg: true`.
 
 ## Limitações conhecidas
 

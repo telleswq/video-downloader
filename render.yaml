@@ -1,0 +1,62 @@
+# Blueprint do backend no Render.
+#
+# So a API mora aqui. O frontend (web/) e uma aplicacao Next.js que vai
+# para a Vercel - ver a secao Deploy do README.
+#
+# LIMITES DO PLANO FREE que motivam os valores abaixo:
+#   - 512 MB de RAM e disco efemero (disco persistente e recurso pago)
+#   - hiberna apos 15 min sem trafego e religa em ~1 min
+#   - 750 horas de instancia por mes
+#
+# Nada disso quebra a aplicacao: os jobs ja vivem em memoria e somem no
+# restart por design. O que muda e que um download em andamento na hora
+# da hibernacao se perde, e a primeira visita depois dela espera o
+# religamento.
+
+services:
+  - name: video-downloader-api
+    type: web
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+
+    # O healthcheck ja reporta se o ffmpeg esta presente: se a imagem
+    # subir sem ele, isso aparece aqui em vez de virar falha por job.
+    healthCheckPath: /api/saude
+
+    envVars:
+      # A URL da Vercel so existe depois que o frontend for publicado,
+      # entao este valor e pedido no dashboard.
+      #
+      # ATENCAO AO FORMATO: e uma lista JSON, nao texto solto.
+      #   correto -> ["https://seu-app.vercel.app"]
+      #   errado  -> https://seu-app.vercel.app
+      # O formato errado derruba a aplicacao na inicializacao com
+      # SettingsError - falha alto, mas so no deploy.
+      - key: VD_CORS_ORIGINS
+        sync: false
+
+      # Disco efemero do container. A pasta so precisa sobreviver do fim
+      # do download ate o clique em baixar.
+      - key: VD_PASTA_DOWNLOADS
+        value: /tmp/downloads
+
+      # Um download por vez: com 512 MB de RAM e disco apertado, dois
+      # jobs de 4K simultaneos competem por espaco e derrubam ambos.
+      - key: VD_MAX_DOWNLOADS_SIMULTANEOS
+        value: "1"
+
+      - key: VD_MAX_JOBS_EM_ANDAMENTO
+        value: "3"
+
+      # 15 minutos em vez de uma hora: o disco e pequeno, e a instancia
+      # hiberna nesse mesmo intervalo de ociosidade de qualquer forma.
+      - key: VD_TTL_JOBS_SEGUNDOS
+        value: "900"
+
+      # Mantem o padrao explicito: a maior resolucao em H.264, que toca
+      # em qualquer lugar. Arquivos menores tambem poupam disco e a
+      # banda de saida, que no plano free e contada.
+      - key: VD_PREFERIR_H264
+        value: "true"
